@@ -1,0 +1,287 @@
+//! What the GPU draws: one flat list of shapes, plus the glyph atlas.
+use crate::theme::Rgba;
+use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug)]
+pub struct Shape {
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    pub fill: Rgba,
+    pub edge: Rgba,
+    pub kind: u32,
+    pub pad: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub const fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+impl Rect {
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+    pub fn grow(&self, d: f32) -> Rect {
+        rect(self.x - d, self.y - d, self.w + 2.0 * d, self.h + 2.0 * d)
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        rect(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
+    pub fn overlaps(&self, o: &Rect) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    Regular,
+    SemiBold,
+    Mono,
+}
+
+/// A list of shapes sharing one coordinate system.
+#[derive(Default)]
+pub struct Layer {
+    pub shapes: Vec<Shape>,
+    /// Device pixels per unit.
+    pub scale: f32,
+    /// Land rectangles and text on whole pixels.
+    pub snap: bool,
+}
+
+impl Layer {
+    pub fn clear(&mut self, scale: f32, snap: bool) {
+        self.shapes.clear();
+        self.scale = scale;
+        self.snap = snap;
+    }
+    fn px(&self, v: f32) -> f32 {
+        if self.snap { (v * self.scale).round() / self.scale } else { v }
+    }
+    fn snapped(&self, r: Rect) -> [f32; 4] {
+        let (x, y) = (self.px(r.x), self.px(r.y));
+        [x, y, self.px(r.right()) - x, self.px(r.bottom()) - y]
+    }
+    fn push(&mut self, kind: u32, a: [f32; 4], b: [f32; 4], fill: Rgba, edge: Rgba) {
+        self.shapes.push(Shape { a, b, fill, edge, kind, pad: 0 });
+    }
+    pub fn fill(&mut self, r: Rect, c: Rgba) {
+        let a = self.snapped(r);
+        self.push(0, a, [0.0; 4], c, c);
+    }
+    pub fn round(&mut self, r: Rect, radius: f32, border: f32, c: Rgba, edge: Rgba) {
+        let a = self.snapped(r);
+        self.push(0, a, [radius, border, 0.0, 0.0], c, edge);
+    }
+    pub fn frame(&mut self, r: Rect, border: f32, c: Rgba, edge: Rgba) {
+        self.round(r, 0.0, border, c, edge);
+    }
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
+        self.push(1, [x0, y0, x1, y1], [w / 2.0, w / 2.0, 0.0, 0.0], c, c);
+    }
+    pub fn capsule(&mut self, p: [f32; 2], q: [f32; 2], r0: f32, r1: f32, c: Rgba) {
+        self.push(1, [p[0], p[1], q[0], q[1]], [r0, r1, 0.0, 0.0], c, c);
+    }
+    pub fn path(&mut self, pts: &[[f32; 2]], w: f32, c: Rgba) {
+        for s in pts.windows(2) {
+            self.line(s[0][0], s[0][1], s[1][0], s[1][1], w, c);
+        }
+    }
+    /// A slanted four-sided face: corner plus two edge vectors.
+    pub fn face(&mut self, p: [f32; 2], u: [f32; 2], v: [f32; 2], border: f32, c: Rgba, edge: Rgba) {
+        self.push(3, [p[0], p[1], u[0], u[1]], [v[0], v[1], border, 0.0], c, edge);
+    }
+    pub fn dots(&mut self, r: Rect, gap: f32, radius: f32, c: Rgba) {
+        self.push(4, [r.x, r.y, r.w, r.h], [gap, radius, 0.0, 0.0], c, c);
+    }
+    /// `y` is the baseline. Returns the x where the text ends.
+    pub fn text(&mut self, t: &mut Text, face: Face, size: f32, x: f32, y: f32, c: Rgba, s: &str) -> f32 {
+        let px = (size * self.scale).round().clamp(6.0, 200.0);
+        let k = size / px;
+        let (mut pen, base) = (x, self.px(y));
+        let mut prev = None;
+        for ch in s.chars() {
+            let g = t.glyph(face, ch, px as u16);
+            if let Some(p) = prev {
+                pen += t.kern(face, p, ch, px) * k;
+            }
+            if g.w > 0 {
+                let at = self.px(pen) + g.left as f32 * k;
+                let top = base - g.top as f32 * k;
+                let uv = [g.u as f32, g.v as f32, (g.u + g.w) as f32, (g.v + g.h) as f32].map(|n| n / ATLAS as f32);
+                self.push(2, [at, top, g.w as f32 * k, g.h as f32 * k], uv, c, c);
+            }
+            pen += g.advance * k;
+            prev = Some(ch);
+        }
+        pen
+    }
+    pub fn text_mid(&mut self, t: &mut Text, face: Face, size: f32, cx: f32, y: f32, c: Rgba, s: &str) {
+        let w = t.width(face, size, s);
+        self.text(t, face, size, cx - w / 2.0, y, c, s);
+    }
+}
+
+pub const ATLAS: u32 = 1024;
+
+#[derive(Clone, Copy, Default)]
+struct Glyph {
+    u: u32,
+    v: u32,
+    w: u32,
+    h: u32,
+    left: i32,
+    top: i32,
+    advance: f32,
+}
+
+pub struct Text {
+    fonts: [fontdue::Font; 3],
+    glyphs: HashMap<(Face, char, u16), Glyph>,
+    pub pixels: Vec<u8>,
+    pub changed: bool,
+    /// The atlas filled up and was cleared, so this frame's text must be redrawn.
+    pub spilled: bool,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        let load = |b: &[u8]| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).expect("bundled font");
+        Text {
+            fonts: [
+                load(include_bytes!("../../assets/fonts/Geist-Regular.ttf")),
+                load(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf")),
+                load(include_bytes!("../../assets/fonts/GeistMono-Regular.ttf")),
+            ],
+            glyphs: HashMap::new(),
+            pixels: vec![0; (ATLAS * ATLAS) as usize],
+            changed: true,
+            spilled: false,
+            x: 0,
+            y: 0,
+            row: 0,
+        }
+    }
+}
+
+impl Text {
+    fn kern(&self, face: Face, a: char, b: char, px: f32) -> f32 {
+        self.fonts[face as usize].horizontal_kern(a, b, px).unwrap_or(0.0)
+    }
+    pub fn width(&self, face: Face, size: f32, s: &str) -> f32 {
+        let f = &self.fonts[face as usize];
+        let mut prev = None;
+        s.chars()
+            .map(|c| {
+                let k = prev.map_or(0.0, |p| self.kern(face, p, c, size));
+                prev = Some(c);
+                k + f.metrics(c, size).advance_width
+            })
+            .sum()
+    }
+    fn glyph(&mut self, face: Face, ch: char, px: u16) -> Glyph {
+        if let Some(g) = self.glyphs.get(&(face, ch, px)) {
+            return *g;
+        }
+        let (m, bits) = self.fonts[face as usize].rasterize(ch, px as f32);
+        let (w, h) = (m.width as u32, m.height as u32);
+        if self.x + w + 1 > ATLAS {
+            self.x = 0;
+            self.y += self.row + 1;
+            self.row = 0;
+        }
+        if self.y + h + 1 > ATLAS {
+            self.glyphs.clear();
+            self.pixels.fill(0);
+            (self.x, self.y, self.row) = (0, 0, 0);
+            self.spilled = true;
+        }
+        for r in 0..h {
+            let at = ((self.y + r) * ATLAS + self.x) as usize;
+            let from = (r * w) as usize;
+            self.pixels[at..at + w as usize].copy_from_slice(&bits[from..from + w as usize]);
+        }
+        let g = Glyph { u: self.x, v: self.y, w, h, left: m.xmin, top: m.ymin + h as i32, advance: m.advance_width };
+        self.x += w + 1;
+        self.row = self.row.max(h);
+        self.changed = true;
+        self.glyphs.insert((face, ch, px), g);
+        g
+    }
+}
+
+/// Where a layer sits: screen = unit * zoom + (x, y).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
+impl Camera {
+    pub fn to_world(&self, x: f32, y: f32) -> [f32; 2] {
+        [(x - self.x) / self.zoom, (y - self.y) / self.zoom]
+    }
+    pub fn to_screen(&self, r: Rect) -> Rect {
+        rect(r.x * self.zoom + self.x, r.y * self.zoom + self.y, r.w * self.zoom, r.h * self.zoom)
+    }
+}
+
+/// One frame, back to front.
+pub struct Scene {
+    pub camera: Camera,
+    pub density: f32,
+    pub under: Layer,
+    /// Finished ink. Kept on the GPU and only re-sent when `ink_rev` changes.
+    pub ink: Layer,
+    pub marker: Layer,
+    pub ink_rev: u64,
+    pub live: Layer,
+    pub live_marker: Layer,
+    pub over: Layer,
+    pub ui: Layer,
+    pub text: Text,
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Scene {
+            camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 },
+            density: 1.0,
+            under: Layer::default(),
+            ink: Layer::default(),
+            marker: Layer::default(),
+            ink_rev: 0,
+            live: Layer::default(),
+            live_marker: Layer::default(),
+            over: Layer::default(),
+            ui: Layer::default(),
+            text: Text::default(),
+        }
+    }
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}

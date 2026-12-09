@@ -1,0 +1,16 @@
+[package]
+name = "smartnotes-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "smartnotes"
+crate-type = ["cdylib"]
+doc = false
+
+[target.'cfg(target_os = "android")'.dependencies]
+raw-window-handle = "0.6"
+app = { path = "../core", package = "smartnotes" }
+wgpu = { version = "31", default-features = false }

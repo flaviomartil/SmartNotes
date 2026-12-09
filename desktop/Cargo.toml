@@ -1,0 +1,15 @@
+[package]
+name = "smartnotes-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "desktop"
+path = "src/main.rs"
+
+[dependencies]
+smartnotes = { path = "../core" }
+wgpu = { version = "31", default-features = false }
+winit = "0.30"

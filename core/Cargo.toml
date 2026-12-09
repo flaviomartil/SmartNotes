@@ -1,0 +1,18 @@
+[package]
+name = "smartnotes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "snapshot"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+fontdue = "0.9"
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+
+[dev-dependencies]
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+png = "0.18"
