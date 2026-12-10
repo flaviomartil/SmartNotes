@@ -12,5 +12,8 @@ moment after you stop. The rest isn't yet. In this order:
 3. **Hints.** Try small repairs to a wrong line, such as flipping a sign. If
    one makes it right, that's where the hint points.
 
+The rules for what may be marked, and who decides, are in
+[checking.md](checking.md).
+
 It will be Rust, inside `core`. If the app can't read or prove
 a line, the line stays grey. It never guesses.
