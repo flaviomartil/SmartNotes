@@ -194,6 +194,14 @@ impl Polynomial {
         self.coeffs.is_empty()
     }
 
+    fn at(&self, x: Rational) -> Option<Rational> {
+        let mut v = Rational::ZERO;
+        for c in self.coeffs.iter().rev() {
+            v = v.times(x)?.plus(*c)?;
+        }
+        Some(v)
+    }
+
     fn constant(v: Rational) -> Self {
         Polynomial { coeffs: if v.is_zero() { Vec::new() } else { vec![v] } }
     }
@@ -276,6 +284,91 @@ impl Polynomial {
 /// an error; callers must keep it grey rather than treating it as unequal.
 pub fn equivalent(a: &Expr, b: &Expr) -> Result<bool, CanonError> {
     Ok(Polynomial::from_expr(a)? == Polynomial::from_expr(b)?)
+}
+
+/// A linear equation in `x`, held as the polynomial `left - right = 0`.
+struct Equation {
+    poly: Polynomial,
+}
+
+impl Equation {
+    fn parse(s: &str) -> Result<Self, StepError> {
+        let mut parts = s.split('=');
+        let left = parts.next().unwrap_or_default().trim();
+        let right = parts.next().ok_or(StepError::NoEquals)?.trim();
+        if parts.next().is_some() {
+            return Err(StepError::ManyEquals);
+        }
+        if left.is_empty() || right.is_empty() {
+            return Err(StepError::EmptySide);
+        }
+        let left = parse(left).map_err(StepError::Parse)?;
+        let right = parse(right).map_err(StepError::Parse)?;
+        let poly = Polynomial::from_expr(&Expr::Sub(Box::new(left), Box::new(right))).map_err(StepError::Canon)?;
+        Ok(Equation { poly })
+    }
+
+    /// A linear equation has exactly one exact solution; anything else is
+    /// outside this slice and stays grey.
+    fn solution(&self) -> Result<Rational, StepError> {
+        match self.poly.degree() {
+            Some(1) => {
+                let (a, b) = (self.poly.coeff(1), self.poly.coeff(0));
+                b.negated().and_then(|b| b.over(a)).ok_or(StepError::Overflow)
+            }
+            _ => Err(StepError::NotLinear),
+        }
+    }
+
+    fn holds(&self, x: Rational) -> Result<bool, StepError> {
+        Ok(self.poly.at(x).ok_or(StepError::Overflow)?.is_zero())
+    }
+}
+
+/// The result of checking one written line against the previous line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Right,
+    Wrong { counterexample: Rational },
+    Unsupported(StepError),
+}
+
+/// Why a step could not be proven. Every case is a refusal, never a guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepError {
+    NoEquals,
+    ManyEquals,
+    EmptySide,
+    Parse(ParseError),
+    Canon(CanonError),
+    NotLinear,
+    Overflow,
+    NoCounterexample,
+}
+
+/// Checks whether `current` has the same exact solution set as `previous`.
+/// `previous` is context, not proof that it is correct; a Right result says
+/// nothing about the first line of a derivation on its own.
+pub fn check_step(previous: &str, current: &str) -> Step {
+    match check(previous, current) {
+        Ok(step) => step,
+        Err(e) => Step::Unsupported(e),
+    }
+}
+
+fn check(previous: &str, current: &str) -> Result<Step, StepError> {
+    let previous = Equation::parse(previous)?;
+    let current = Equation::parse(current)?;
+    let (a, b) = (previous.solution()?, current.solution()?);
+    if a == b {
+        return Ok(Step::Right);
+    }
+    // `a` satisfies the previous line by construction. It must not satisfy
+    // the current one, or this is not a usable counterexample.
+    if previous.holds(a)? == current.holds(a)? {
+        return Err(StepError::NoCounterexample);
+    }
+    Ok(Step::Wrong { counterexample: a })
 }
 
 /// Why an expression was not accepted. Every case is a refusal, never a guess.
@@ -705,6 +798,44 @@ mod tests {
         assert!(!same("x^2", "x"));
         assert!(!same("(x+1)^2", "x^2+1"));
         assert!(!same("x/2", "x"));
+    }
+
+    #[test]
+    fn linear_steps_compare_exact_solution_sets() {
+        assert_eq!(check_step("2x+6=14", "2x=8"), Step::Right);
+        assert_eq!(check_step("2x=8", "x=4"), Step::Right);
+        assert_eq!(check_step("2x+6=14", "x=4"), Step::Right);
+        assert_eq!(check_step("4=x", "x=4"), Step::Right);
+        assert_eq!(check_step("x=4", "2x=8"), Step::Right);
+    }
+
+    #[test]
+    fn wrong_steps_come_with_exact_counterexamples() {
+        assert_eq!(
+            check_step("2(x+3)=14", "2x+3=14"),
+            Step::Wrong { counterexample: Rational::from_int(4) }
+        );
+        assert_eq!(
+            check_step("2x+6=14", "2x=14"),
+            Step::Wrong { counterexample: Rational::from_int(4) }
+        );
+        assert_eq!(check_step("x=4", "x=5"), Step::Wrong { counterexample: Rational::from_int(4) });
+        assert_eq!(
+            check_step("3x=2", "x=0.6"),
+            Step::Wrong { counterexample: Rational::new(2, 3).unwrap() }
+        );
+    }
+
+    #[test]
+    fn unsupported_steps_stay_unsupported() {
+        assert_eq!(check_step("x^2=9", "x=3"), Step::Unsupported(StepError::NotLinear));
+        assert_eq!(check_step("x^2-5x+6=0", "(x-2)(x-3)=0"), Step::Unsupported(StepError::NotLinear));
+        assert_eq!(check_step("2x+3", "2x=4"), Step::Unsupported(StepError::NoEquals));
+        assert_eq!(check_step("x==3", "x=3"), Step::Unsupported(StepError::ManyEquals));
+        assert_eq!(check_step("x=", "x=3"), Step::Unsupported(StepError::EmptySide));
+        assert_eq!(check_step("x+y=3", "x=3"), Step::Unsupported(StepError::Parse(ParseError::MultipleVariables)));
+        assert_eq!(check_step("1/x=2", "x=1/2"), Step::Unsupported(StepError::Canon(CanonError::DivisorHasVariable)));
+        assert_eq!(check_step("0=0", "0=0"), Step::Unsupported(StepError::NotLinear));
     }
 
     #[test]
