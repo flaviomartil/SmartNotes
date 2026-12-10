@@ -56,6 +56,14 @@ impl Desk {
         self.send(1, Kind::Pen, Phase::Up, x, y);
         self.wait(1.5);
     }
+    /// Where a button is. There's no pressing one that isn't on screen.
+    fn find(&self, h: Hit) -> [f32; 2] {
+        self.app.place(h).unwrap_or_else(|| panic!("{h:?} isn't on screen"))
+    }
+    fn press(&mut self, h: Hit) {
+        let [x, y] = self.find(h);
+        self.tap(x, y);
+    }
     fn write(&mut self, s: &str) {
         s.chars().for_each(|c| self.app.key(c));
     }
@@ -140,15 +148,115 @@ fn two_finger_tap_undoes() {
 #[test]
 fn tools_leave_while_writing_and_come_back() {
     let mut d = Desk::new();
+    let [x, y] = d.find(Hit::Tool(Tool::Eraser));
     d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
     d.wait(0.4);
-    // The bar is gone, so nothing under the pen can be pressed by accident.
-    d.send(1, Kind::Pen, Phase::Move, 327.0, 32.0);
-    d.send(1, Kind::Pen, Phase::Up, 327.0, 32.0);
+    // The tools are gone, so nothing under the pen can be pressed by accident.
+    assert_eq!(d.app.place(Hit::Tool(Tool::Eraser)), None);
+    d.send(1, Kind::Pen, Phase::Move, x, y - 120.0);
+    d.send(1, Kind::Pen, Phase::Up, x, y - 120.0);
     assert_eq!(d.ink(), 1);
     d.wait(2.0);
-    d.tap(327.0, 32.0);
+    d.tap(x, y);
     assert_eq!(d.app.tool, Tool::Eraser);
+}
+
+#[test]
+fn tools_stay_down_while_you_write_where_they_go() {
+    let mut d = Desk::new();
+    let [x, y] = d.find(Hit::Tool(Tool::Eraser));
+    d.drag(Kind::Pen, [400.0, 500.0], [x, y]);
+    d.wait(3.0);
+    assert_eq!(d.app.wake(), None);
+    // So a line can be finished there.
+    assert_eq!(d.app.place(Hit::Tool(Tool::Eraser)), None);
+    d.drag(Kind::Pen, [x, y], [x + 40.0, y]);
+    assert_eq!((d.ink(), d.app.tool), (2, Tool::Pen));
+    d.wait(3.0);
+    // What's left of them brings them back, and so does writing further up.
+    d.press(Hit::Untuck);
+    assert!(d.app.place(Hit::Tool(Tool::Eraser)).is_some());
+    d.drag(Kind::Pen, [400.0, 500.0], [x, y]);
+    d.wait(3.0);
+    d.drag(Kind::Pen, [400.0, 300.0], [500.0, 300.0]);
+    d.wait(3.0);
+    d.press(Hit::Tool(Tool::Eraser));
+    assert_eq!(d.app.tool, Tool::Eraser);
+}
+
+#[test]
+fn each_tool_has_its_settings_beside_it() {
+    for (w, h) in [(1200.0, 750.0), (800.0, 1280.0), (400.0, 800.0)] {
+        let mut d = Desk::of(App::new(w, h, 2.0), |a| a.new_note());
+        d.press(Hit::Color(4));
+        assert_eq!(d.app.shelf.kit.color, smartnotes::theme::COBALT);
+        // Sliding along the pen's sizes, past the end and back.
+        let [x, y] = d.find(Hit::Weight);
+        d.drag(Kind::Finger, [x, y], [x + 300.0, y]);
+        assert_eq!(d.app.shelf.kit.sizes[0], 4);
+        d.drag(Kind::Pen, [x, y], [x - 80.0, y]);
+        assert_eq!(d.app.shelf.kit.sizes[0], 0);
+        d.press(Hit::Tool(Tool::Marker));
+        d.press(Hit::Marker(3));
+        d.press(Hit::Tool(Tool::Eraser));
+        d.press(Hit::Rub(true));
+        d.press(Hit::Tool(Tool::Lasso));
+        d.press(Hit::LassoBox(true));
+        d.press(Hit::Tool(Tool::Shape));
+        d.press(Hit::Shape(Shape::Arrow));
+        d.press(Hit::Tool(Tool::Words));
+        d.press(Hit::Words(3));
+        let kit = d.app.shelf.kit;
+        assert!(kit.rub && kit.lasso_box && kit.shape == Shape::Arrow && kit.words == 3 && kit.marker == smartnotes::theme::MARKERS[3]);
+        // None of it wrote on the page.
+        assert_eq!(d.ink(), 0);
+        assert_eq!(d.app.wake(), None);
+    }
+}
+
+#[test]
+fn a_colour_of_your_own_stays_at_hand() {
+    let mut d = Desk::new();
+    let mine = smartnotes::theme::PINK;
+    d.press(Hit::Menu(Menu::Pen));
+    d.app.tap(Hit::Ink(mine));
+    d.app.tap(Hit::Dismiss);
+    d.wait(1.0);
+    d.press(Hit::Color(0));
+    assert_eq!(d.app.shelf.kit.color, smartnotes::theme::INK);
+    d.press(Hit::Ink(mine));
+    assert_eq!(d.app.shelf.kit.color, mine);
+}
+
+#[test]
+fn select_all_takes_the_page_you_see() {
+    let mut d = Desk::new();
+    d.drag(Kind::Pen, [400.0, 300.0], [500.0, 300.0]);
+    d.drag(Kind::Pen, [400.0, 400.0], [500.0, 400.0]);
+    d.wait(2.0);
+    d.press(Hit::Tool(Tool::Lasso));
+    d.press(Hit::SelectAll);
+    d.press(Hit::Delete);
+    assert_eq!(d.ink(), 0);
+}
+
+#[test]
+fn the_tools_keep_clear_of_the_keyboard() {
+    let mut d = Desk::new();
+    d.press(Hit::Tool(Tool::Words));
+    let [_, below] = d.find(Hit::Tool(Tool::Pen));
+    d.tap(400.0, 110.0);
+    let [x, above] = d.find(Hit::Tool(Tool::Pen));
+    assert!(below > 600.0 && above < 200.0);
+    // And the words keep clear of them.
+    let n = d.app.note().unwrap();
+    let top = d.app.scene.camera.to_screen(n.items.last().unwrap().bounds).y;
+    assert!(top > above + 36.0);
+    d.write("hi");
+    d.tap(x, above);
+    assert_eq!(d.app.tool, Tool::Pen);
+    assert!(d.find(Hit::Tool(Tool::Pen))[1] > 600.0);
+    assert_eq!(d.app.wake(), None);
 }
 
 #[test]
@@ -591,9 +699,8 @@ fn one_question_at_a_time() {
 fn a_colour_in_the_bar_goes_back_to_the_pen() {
     let mut d = Desk::new();
     d.app.tap(Hit::Tool(Tool::Eraser));
+    d.app.tap(Hit::Color(4));
     d.wait(0.1);
-    // The second of the colours, blue.
-    d.tap(603.0, 32.0);
     assert_eq!(d.app.tool, Tool::Pen);
     d.drag(Kind::Pen, [300.0, 300.0], [500.0, 400.0]);
     let n = d.app.note().unwrap();
@@ -608,7 +715,7 @@ fn the_bar_below_steps_through_questions() {
     d.wait(1.0);
     // Next, next again, then nowhere further to go.
     for at in [1, 2, 2] {
-        d.tap(650.0, 702.0);
+        d.tap(650.0, 614.0);
         assert_eq!(d.app.focus, Some(all[at]));
         // Its own writing is in full colour.
         let f = d.app.note().unwrap().questions[all[at]].frame;
@@ -616,9 +723,9 @@ fn the_bar_below_steps_through_questions() {
         assert!(ink.peek().is_some());
         assert!(ink.all(|s| s.fill == smartnotes::theme::INK));
     }
-    d.tap(482.0, 702.0);
+    d.tap(482.0, 614.0);
     assert_eq!(d.app.focus, Some(all[1]));
-    d.tap(718.0, 702.0);
+    d.tap(718.0, 614.0);
     assert_eq!(d.app.focus, None);
 }
 
@@ -645,7 +752,7 @@ fn settings_change_how_writing_works_and_stay_set() {
     d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
     d.wait(0.4);
     d.send(1, Kind::Pen, Phase::Up, 500.0, 300.0);
-    d.tap(327.0, 32.0);
+    d.press(Hit::Tool(Tool::Eraser));
     assert_eq!(d.app.tool, Tool::Eraser);
     // The pen's button erases at first, then selects once asked to.
     d.app.tap(Hit::Tool(Tool::Pen));
@@ -850,4 +957,274 @@ fn the_sample_worksheet_is_not_marked() {
     assert!(n.alive().all(|q| n.state(q) == State::Unread));
     assert!(n.answered(n.alive().next().unwrap()));
     assert!(!n.answered(n.alive().nth(1).unwrap()));
+}
+
+// ---- graphs ----
+
+/// A wobbly version of a line or curve from 0 to 1.
+fn wobbly(f: impl Fn(f32) -> [f32; 2]) -> Vec<[f32; 2]> {
+    (0..=40).map(|i| (i as f32, f(i as f32 / 40.0))).map(|(i, p)| [p[0] + (i * 1.7).sin() * 1.5, p[1] + (i * 1.3).cos() * 1.5]).collect()
+}
+
+impl Desk {
+    /// Axes crossing at (500, 380) with ticks 40 apart, and a curve, by hand.
+    fn sketch(&mut self, f: impl Fn(f32) -> f32) {
+        self.path(Kind::Pen, &wobbly(|t| [290.0 + 420.0 * t, 384.0 - 8.0 * t]));
+        self.path(Kind::Pen, &wobbly(|t| [504.0 - 8.0 * t, 570.0 - 400.0 * t]));
+        for k in [-4, -3, -2, -1, 1, 2, 3, 4] {
+            let at = 500.0 + 40.0 * k as f32;
+            self.drag(Kind::Pen, [at, 372.0], [at + 1.0, 389.0]);
+            self.drag(Kind::Pen, [492.0, at - 120.0], [508.0, at - 120.0]);
+        }
+        self.path(Kind::Pen, &wobbly(|t| {
+            let x = -2.4 + 4.8 * t;
+            [500.0 + 40.0 * x, 380.0 - 40.0 * f(x)]
+        }));
+    }
+    fn type_at(&mut self, x: f32, y: f32, s: &str) {
+        self.app.tap(Hit::Tool(Tool::Words));
+        self.tap(x, y);
+        self.write(s);
+    }
+    /// The graph of an equation, as it is now.
+    fn plots(&self) -> Vec<(smartnotes::model::Graph, smartnotes::draw::Rect)> {
+        self.app.note().unwrap().live_items().filter_map(|i| if let Body::Graph(g) = &i.body { Some((g.clone(), i.bounds)) } else { None }).collect()
+    }
+    fn strokes(&self) -> Vec<Vec<[f32; 2]>> {
+        self.app.note().unwrap().live_items().filter(|i| !i.points().is_empty()).map(|i| i.points().iter().map(|p| [p.x, p.y]).collect()).collect()
+    }
+    fn links(&self) -> usize {
+        self.app.note().unwrap().live_items().filter(|i| matches!(i.body, Body::Link { .. })).count()
+    }
+    /// Holds what's at `a`, and takes it to `b`.
+    fn carry(&mut self, kind: Kind, a: [f32; 2], b: [f32; 2]) {
+        self.send(1, kind, Phase::Down, a[0], a[1]);
+        self.wait(1.0);
+        for k in 1..=10 {
+            let k = k as f32 / 10.0;
+            self.send(1, kind, Phase::Move, a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k);
+        }
+        self.send(1, kind, Phase::Up, b[0], b[1]);
+        self.wait(1.0);
+    }
+}
+
+fn parabola(x: f32) -> f32 {
+    x * x - 2.0
+}
+
+#[test]
+fn a_sketched_graph_tidies_itself_and_one_undo_untidies_it() {
+    let mut d = Desk::new();
+    d.sketch(parabola);
+    let rough = d.strokes();
+    // Not while you're still drawing.
+    d.wait(0.5);
+    assert_eq!(d.strokes(), rough);
+    d.wait(1.0);
+    let tidy = d.strokes();
+    assert_ne!(tidy, rough);
+    // The level axis is level now, but for its arrow.
+    let y = tidy[0][0][1];
+    assert!(tidy[0].iter().filter(|p| p[1] == y).count() * 2 > tidy[0].len());
+    d.press(Hit::UndoTidy);
+    assert_eq!(d.strokes(), rough);
+    // It stays the way you drew it.
+    d.wait(6.0);
+    assert_eq!(d.strokes(), rough);
+    assert_eq!(d.app.wake(), None);
+}
+
+#[test]
+fn the_offer_to_untidy_goes_away() {
+    let mut d = Desk::new();
+    d.sketch(parabola);
+    d.wait(2.0);
+    d.find(Hit::UndoTidy);
+    d.wait(5.0);
+    assert!(d.app.place(Hit::UndoTidy).is_none());
+    assert_eq!(d.app.wake(), None);
+}
+
+#[test]
+fn only_graphs_are_tidied_and_only_if_you_like() {
+    let mut d = Desk::new();
+    let mut strokes = Vec::new();
+    for (_, s) in smartnotes::hand::write("2x + 3 = 11 + t", 200.0, 200.0, 60.0, 3).into_iter().chain(smartnotes::hand::write("x^2 - 4 = fit", 200.0, 400.0, 60.0, 5)) {
+        strokes.extend(s);
+    }
+    for s in strokes {
+        d.path(Kind::Pen, &s.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>());
+    }
+    let wrote = d.strokes();
+    d.wait(2.0);
+    assert_eq!(d.strokes(), wrote);
+
+    let mut d = Desk::new();
+    d.app.tap(Hit::Set(smartnotes::settings::Set::Graphs));
+    d.sketch(parabola);
+    let rough = d.strokes();
+    d.wait(2.0);
+    assert_eq!(d.strokes(), rough);
+}
+
+#[test]
+fn an_equation_becomes_a_graph_clear_of_your_work() {
+    let mut d = Desk::new();
+    d.drag(Kind::Pen, [600.0, 250.0], [800.0, 260.0]);
+    d.type_at(300.0, 250.0, "y = x^2 - 4");
+    d.wait(0.5);
+    let [x, y] = d.app.place(Hit::GraphIt(1)).expect("an offer to graph it");
+    d.tap(x, y);
+    let [(g, b)] = &d.plots()[..] else { panic!("no graph") };
+    assert_eq!(g.text, "y = x^2 - 4");
+    let n = d.app.note().unwrap();
+    assert!(n.live_items().filter(|i| !matches!(i.body, Body::Graph(_))).all(|i| !matches!(i.body, Body::Ink { .. }) || !i.bounds.overlaps(b)));
+    // Both roots and the bottom are in view.
+    let v = g.view(*b);
+    assert!([[-2.0, 0.0], [2.0, 0.0], [0.0, -4.0]].iter().all(|p| { let [x, y] = v.put(p[0], p[1]); b.has(x, y) }));
+    d.app.undo();
+    assert!(d.plots().is_empty());
+    d.app.redo();
+    assert_eq!(d.plots().len(), 1);
+    // Ordinary words aren't offered one.
+    d.type_at(300.0, 600.0, "hello");
+    d.wait(0.5);
+    let k = d.app.note().unwrap().items.len() - 1;
+    assert!(d.app.place(Hit::GraphIt(k)).is_none());
+}
+
+#[test]
+fn a_graph_moves_under_your_finger_and_comes_back() {
+    let mut d = Desk::new();
+    d.type_at(300.0, 250.0, "y = x^2 - 4");
+    d.wait(0.3);
+    d.press(Hit::GraphIt(0));
+    let (was, b) = d.plots()[0].clone();
+    let mid = { let p = d.app.scene.camera.to_screen(b); [p.x + p.w / 2.0, p.y + p.h / 2.0] };
+    d.drag(Kind::Finger, mid, [mid[0] + 60.0, mid[1]]);
+    d.wait(0.5);
+    let moved = d.plots()[0].0.clone();
+    assert!((moved.mid[0] - (was.mid[0] - 60.0 * 2.0 * was.half / d.app.scene.camera.to_screen(b).w)).abs() < 0.05);
+    d.press(Hit::PlotIn);
+    assert!(d.plots()[0].0.half < moved.half);
+    d.app.undo();
+    assert_eq!(d.plots()[0].0, moved);
+    d.app.undo();
+    assert_eq!(d.plots()[0].0, was);
+    // The pen doesn't draw in it while it's open, and does once it isn't.
+    let before = d.ink();
+    d.app.tap(Hit::Tool(Tool::Pen));
+    d.drag(Kind::Pen, mid, [mid[0] + 40.0, mid[1]]);
+    assert_eq!(d.ink(), before);
+    d.drag(Kind::Pen, [900.0, 640.0], [960.0, 640.0]);
+    d.drag(Kind::Pen, mid, [mid[0] + 40.0, mid[1]]);
+    assert_eq!(d.ink(), before + 2);
+    d.wait(6.0);
+    assert_eq!(d.app.wake(), None);
+}
+
+#[test]
+fn changing_the_equation_changes_the_graph() {
+    let mut d = Desk::new();
+    d.app.tap(Hit::Equation);
+    d.wait(0.3);
+    d.write("x + 1\n");
+    d.wait(0.3);
+    assert!(!d.app.is_typing());
+    assert_eq!(d.words(), ["y = x + 1"]);
+    assert_eq!(d.plots()[0].0.text, "y = x + 1");
+    let at = d.app.note().unwrap().items.iter().find(|i| matches!(i.body, Body::Words { .. })).unwrap().bounds;
+    let p = d.app.scene.camera.to_screen(at);
+    d.app.tap(Hit::Tool(Tool::Words));
+    // The first tap puts the graph down, and opens the words.
+    d.tap(p.x + 12.0, p.y + 16.0);
+    if !d.app.is_typing() {
+        d.tap(p.x + 12.0, p.y + 16.0);
+    }
+    d.write("0");
+    d.app.tap(Hit::Tool(Tool::Pen));
+    assert_eq!(d.plots()[0].0.text, "y = x + 10");
+    d.app.undo();
+    assert_eq!((d.words()[0].as_str(), d.plots()[0].0.text.as_str()), ("y = x + 1", "y = x + 1"));
+    // Nothing typed, nothing left behind.
+    let mut d = Desk::new();
+    d.app.tap(Hit::Equation);
+    d.app.key('\u{1b}');
+    assert_eq!(d.ink(), 0);
+}
+
+#[test]
+fn an_equation_dropped_on_a_sketch_checks_it() {
+    for kind in [Kind::Pen, Kind::Finger] {
+        let mut d = Desk::new();
+        // It ought to bend back up on the right.
+        d.sketch(|x| if x < 0.6 { parabola(x) } else { parabola(0.6) + (x - 0.6) * 0.2 });
+        d.wait(7.0);
+        d.type_at(800.0, 250.0, "y = x^2 - 2");
+        d.app.tap(Hit::Tool(Tool::Pen));
+        d.wait(2.0);
+        let ink = d.strokes();
+        d.carry(kind, [820.0, 250.0], [540.0, 380.0]);
+        assert_eq!(d.strokes(), ink, "{kind:?}");
+        assert_eq!(d.app.checks(), [(State::Wrong, "This part is off".into())], "{kind:?}");
+        d.wait(6.0);
+        assert_eq!(d.app.wake(), None);
+        let k = d.app.note().unwrap().items.len() - 1;
+        d.press(Hit::Unlink(k));
+        assert_eq!((d.links(), d.app.checks().len()), (0, 0));
+        d.app.undo();
+        d.wait(0.2);
+        assert_eq!((d.links(), d.app.checks().len()), (1, 1));
+    }
+}
+
+#[test]
+fn a_good_sketch_matches_and_a_bare_one_is_never_wrong() {
+    let mut d = Desk::new();
+    d.sketch(parabola);
+    d.wait(1.5);
+    d.type_at(800.0, 250.0, "y = x^2 - 2");
+    d.wait(0.3);
+    let k = d.app.note().unwrap().items.iter().position(|i| matches!(i.body, Body::Words { .. })).unwrap();
+    d.press(Hit::CheckIt(k));
+    assert_eq!(d.app.checks(), [(State::Right, "Matches".into())]);
+    let link = d.app.note().unwrap().items.len() - 1;
+    // Another scale is another question.
+    d.press(Hit::Worth(link));
+    assert_eq!(d.app.checks()[0].0, State::Unread);
+
+    let mut d = Desk::new();
+    d.path(Kind::Pen, &wobbly(|t| [290.0 + 420.0 * t, 384.0 - 8.0 * t]));
+    d.path(Kind::Pen, &wobbly(|t| [504.0 - 8.0 * t, 570.0 - 400.0 * t]));
+    d.path(Kind::Pen, &wobbly(|t| [320.0 + 350.0 * t, 250.0 + 200.0 * t]));
+    d.wait(1.5);
+    d.type_at(800.0, 250.0, "y = x^2 - 2");
+    d.app.tap(Hit::Tool(Tool::Pen));
+    d.wait(0.5);
+    d.carry(Kind::Pen, [820.0, 250.0], [540.0, 380.0]);
+    assert_eq!(d.app.checks(), [(State::Unread, "Add tick marks".into())]);
+}
+
+#[test]
+fn graphs_are_kept_and_go_in_the_pdf() {
+    let dir = folder("graphs");
+    let start = || App::load(1200.0, 750.0, 2.0, &dir);
+    let mut d = Desk::of(start(), |a| a.new_note());
+    d.sketch(parabola);
+    d.wait(1.5);
+    d.type_at(800.0, 250.0, "y = sin(x)");
+    d.wait(0.3);
+    let k = d.app.note().unwrap().items.iter().position(|i| matches!(i.body, Body::Words { .. })).unwrap();
+    d.press(Hit::CheckIt(k));
+    d.app.tap(Hit::GraphIt(k));
+    d.wait(2.0);
+    d.app.tap(Hit::Export);
+    let Some(Ask::Export(path, _)) = d.app.asks.iter().find(|a| matches!(a, Ask::Export(..))).cloned() else { panic!("nothing to save") };
+    assert!(std::fs::read(path).unwrap().starts_with(b"%PDF-"));
+    let (id, items) = (d.app.note().unwrap().id, d.app.note().unwrap().items.clone());
+    assert!(items.iter().any(|i| matches!(i.body, Body::Graph(_))) && items.iter().any(|i| matches!(i.body, Body::Link { .. })));
+    drop(d);
+    assert_eq!(start().notes.iter().find(|n| n.id == id).unwrap().items, items);
+    std::fs::remove_dir_all(dir).unwrap();
 }

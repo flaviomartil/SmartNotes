@@ -1,6 +1,7 @@
 //! Draws a note's pages: paper, pictures, words, question frames and ink.
 use crate::app::{App, Field, Hit, Screen, HINT, RUB_SIZES, SIZES};
 use crate::draw::{rect, Camera, Face, Layer, Pattern, Rect, Shape as Mark, Text};
+use crate::graph::Drawn;
 use crate::icons::{icon, CHECK, LOCK};
 use crate::model::{page_at, page_rect, Body, Item, Look, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
 use crate::shapes;
@@ -140,9 +141,9 @@ fn set(l: &mut Layer, t: &mut Text, b: Rect, text: &str, size: f32, look: &Look,
                 ticked = on;
                 let k = size * 0.86;
                 let s = rect(b.x + size * 0.08, y + size * 0.24, k, k);
-                l.round(s, k * 0.24, (size * 0.07).max(1.2), if on { LIME } else { alpha(paper, 0.0) }, if on { INK } else { c });
+                l.round(s, k * 0.24, (size * 0.07).max(1.2), if on { c } else { alpha(paper, 0.0) }, c);
                 if on {
-                    icon(l, CHECK, s.x + k / 2.0, s.y + k / 2.0, k / 30.0, INK);
+                    icon(l, CHECK, s.x + k / 2.0, s.y + k / 2.0, k / 30.0, paper);
                 }
             }
         }
@@ -193,6 +194,7 @@ impl App {
                 None => rule(&mut s.under, r, note.template, 1.0, paper),
             }
         }
+        self.check_graphs(id);
         let gap = self.gap();
         let s = &mut self.scene;
         let note = &self.notes[id];
@@ -220,6 +222,7 @@ impl App {
         if self.hint.is_some() {
             self.draw_hint(id, &gap);
         }
+        self.draw_aid(id, chrome);
         self.draw_chrome(id, chrome);
     }
 
@@ -254,7 +257,11 @@ impl App {
                         l.fill(rect(end.0 + 1.0, end.1 + size * 0.15, 2.0, size * 1.05), COBALT);
                     }
                 }
-                Body::Ink { .. } => {}
+                Body::Graph(g) => {
+                    let l = &mut self.scene.mid;
+                    g.draw(l, &mut self.scene.text, b, paper);
+                }
+                Body::Ink { .. } | Body::Link { .. } => {}
             }
         }
     }
@@ -266,13 +273,22 @@ impl App {
         ink.clear(scale, false);
         marker.clear(scale, false);
         let heard = self.playing.and_then(|(k, since)| Some((self.notes[id].clips.get(k)?.id, self.now - since)));
-        for s in self.notes[id].live_items() {
+        for (i, s) in self.notes[id].items.iter().enumerate().filter(|(_, s)| s.alive) {
             let Body::Ink { points, nib, color } = &s.body else { continue };
             let [x, y] = s.middle();
             let dy = gap.shift(s.question, x, y);
             // While a recording plays, what hasn't been written yet is faint.
             let later = heard.is_some_and(|(id, at)| s.heard.is_some_and(|h| h.0 == id && h.1 as f64 > at));
             let fade = self.fade(s.question).max(if later { 0.85 } else { 0.0 });
+            if let Some((from, k)) = self.aid.morphing(i, self.now) {
+                let c = seen(*color, paper);
+                if from.is_empty() {
+                    ribbon(&mut ink, points, *nib, dy, mix(paper, c, k));
+                } else {
+                    ribbon(&mut ink, &crate::graph::between(from, points, k), *nib, dy, c);
+                }
+                continue;
+            }
             if *nib == Nib::Marker {
                 ribbon(&mut marker, points, *nib, dy, mix(*color, paper, fade));
             } else {
@@ -299,7 +315,7 @@ impl App {
                     ribbon(&mut s.live, &p, Nib::Ball, 0.0, seen(kit.color, paper));
                 }
             }
-            Some(Live::Frame { from, to }) => s.live.frame(App::framed(*from, *to), 2.0, alpha(LIME, 0.35), seen(INK, paper)),
+            Some(Live::Frame { from, to }) => s.live.frame(App::framed(*from, *to), 2.0, alpha(seen(INK, paper), 0.08), seen(INK, paper)),
             Some(Live::Erase { at, .. }) => {
                 let r = RUB_SIZES[kit.rub_size as usize] / z.max(0.5) * if kit.rub { 1.0 } else { 0.6 };
                 s.over.round(rect(at[0] - r, at[1] - r, 2.0 * r, 2.0 * r), r, 1.5 / z, alpha(PAPER, 0.5), SOFT);
@@ -354,7 +370,7 @@ impl App {
             // A block behind the frame, peeking out below and to the right.
             let o = 12.0 * pop;
             for s in [rect(r, y + o, o, f.h), rect(x + o, b, f.w, o)] {
-                l.fill(s, tone(LIME));
+                l.fill(s, tone(black));
             }
             l.path(&[[r, y + o], [r + o, y + o], [r + o, b + o], [x + o, b + o], [x + o, b]], side, tone(black));
         }
@@ -474,7 +490,11 @@ impl App {
             }
             let mut items: Vec<&Item> = n.live_items().filter(|s| s.bounds.bottom() > top && s.bounds.y < top + PAGE_H).collect();
             // Highlighter goes underneath.
-            items.sort_by_key(|s| !matches!(s.body, Body::Ink { nib: Nib::Marker, .. }));
+            items.sort_by_key(|s| match s.body {
+                Body::Graph(_) => 0,
+                Body::Ink { nib: Nib::Marker, .. } => 1,
+                _ => 2,
+            });
             for s in items {
                 match &s.body {
                     Body::Ink { points, nib, color } => {
@@ -505,7 +525,19 @@ impl App {
                             }
                         }
                     }
-                    Body::Picture(_) => {}
+                    Body::Graph(g) => {
+                        for m in g.marks(&self.scene.text, s.bounds, paper) {
+                            match m {
+                                Drawn::Box(r, ..) => {
+                                    let (a, b) = (pt(r.x, r.y), pt(r.right(), r.bottom()));
+                                    l.path(&[a, [b[0], a[1]], b, [a[0], b[1]], a], 0.8, mix(paper, seen(INK, paper), 0.4));
+                                }
+                                Drawn::Path(p, w, c) if w * k > 0.35 => p.windows(2).for_each(|s| l.capsule(pt(s[0][0], s[0][1]), pt(s[1][0], s[1][1]), 0.5, 0.5, c)),
+                                _ => {}
+                            }
+                        }
+                    }
+                    Body::Picture(_) | Body::Link { .. } => {}
                 }
             }
             self.minis.insert(key, (stamp.0, stamp.1, l.shapes));

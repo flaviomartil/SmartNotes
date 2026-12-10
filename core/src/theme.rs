@@ -6,17 +6,18 @@ pub const fn rgb(h: u32) -> Rgba {
 
 pub const PAPER: Rgba = rgb(0xffffff);
 /// Behind everything that isn't paper.
-pub const BASE: Rgba = rgb(0xf4f6f3);
-pub const DESK: Rgba = rgb(0xe6eae5);
+pub const BASE: Rgba = rgb(0xf6f6f5);
+pub const DESK: Rgba = rgb(0xe9e9e7);
 pub const INK: Rgba = rgb(0x0a0e0c);
 /// The app's own ink and cards. A hair off INK and PAPER, so that `dim` can
 /// tell them from what's written on a page.
 pub const TEXT: Rgba = rgb(0x0a0e0d);
 pub const CARD: Rgba = rgb(0xfefffe);
-pub const LINE: Rgba = rgb(0xdbe1da);
-pub const SOFT: Rgba = rgb(0x5f6a64);
-/// Whatever is chosen, or done.
-pub const LIME: Rgba = rgb(0xc6f135);
+pub const LINE: Rgba = rgb(0xdededc);
+pub const SOFT: Rgba = rgb(0x656565);
+/// Whatever is chosen: black, or white in the dark. A hair off INK too.
+pub const PICK: Rgba = rgb(0x0a0e0f);
+pub const SKY: Rgba = rgb(0x3fb2ff);
 pub const COBALT: Rgba = rgb(0x2f6fff);
 pub const VIOLET: Rgba = rgb(0xa45bff);
 pub const MINT: Rgba = rgb(0x17d69e);
@@ -25,17 +26,17 @@ pub const PINK: Rgba = rgb(0xff5fa2);
 pub const OK: Rgba = rgb(0x0b8f63);
 pub const BAD: Rgba = rgb(0xc2261c);
 pub const PLUM: Rgba = rgb(0x8b3fa8);
-pub const IDLE: Rgba = rgb(0xa9b3ad);
+pub const IDLE: Rgba = rgb(0xb0b0b0);
 pub const NIGHT: Rgba = rgb(0x15191b);
 
 /// Pen colours, six to a row.
 pub const PALETTE: [Rgba; 18] = [
-    INK, rgb(0x6b756f), rgb(0xb9c2bc), rgb(0x1b2a6b), COBALT, rgb(0x3fb2ff),
+    INK, rgb(0x6b756f), rgb(0xb9c2bc), rgb(0x1b2a6b), COBALT, SKY,
     rgb(0xe5342b), rgb(0xff8a1f), AMBER, rgb(0x7cc21a), rgb(0x0f9d6b), rgb(0x12a9b5),
     PLUM, VIOLET, PINK, rgb(0x7a4a2b), rgb(0xc79a6b), rgb(0xffffff),
 ];
 pub const MARKERS: [Rgba; 6] = [rgb(0xfff08a), rgb(0xd9f58f), rgb(0xaef0d8), rgb(0xb9deff), rgb(0xffc9e0), rgb(0xffdcae)];
-pub const BLOCKS: [Rgba; 6] = [LIME, MINT, AMBER, COBALT, VIOLET, PINK];
+pub const BLOCKS: [Rgba; 6] = [SKY, MINT, AMBER, COBALT, VIOLET, PINK];
 /// Paper colours. The last one is dark.
 pub const TINTS: [Rgba; 5] = [PAPER, rgb(0xfffaec), rgb(0xf0faf4), rgb(0xf0f5ff), NIGHT];
 
@@ -51,12 +52,12 @@ pub fn alpha(c: Rgba, a: f32) -> Rgba {
 /// How the app's own colours look in the dark.
 pub fn dim(c: Rgba) -> Rgba {
     let d = match [c[0], c[1], c[2], 255] {
-        BASE => rgb(0x141816),
-        CARD => rgb(0x1f2522),
-        TEXT => rgb(0xf1f5f2),
-        LINE => rgb(0x353d39),
-        SOFT => rgb(0xa1ada6),
-        IDLE => rgb(0x6f7a74),
+        BASE => rgb(0x171717),
+        CARD => rgb(0x232323),
+        TEXT | PICK => rgb(0xf1f5f2),
+        LINE => rgb(0x3b3b3b),
+        SOFT => rgb(0xa9a9a9),
+        IDLE => rgb(0x777777),
         _ => return c,
     };
     [d[0], d[1], d[2], c[3]]

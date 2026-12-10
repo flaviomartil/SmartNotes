@@ -130,6 +130,59 @@ impl Film<'_> {
     }
 }
 
+impl Film<'_> {
+    /// Sketches a graph wrongly, and checks it against its equation.
+    fn graph(&mut self) {
+        let wobbly = |f: &dyn Fn(f32) -> [f32; 2]| -> Vec<[f32; 2]> {
+            (0..=40).map(|i| (i as f32, f(i as f32 / 40.0))).map(|(i, p)| [p[0] + (i * 0.6).sin() * 2.5, p[1] + (i * 0.7).cos() * 2.5]).collect()
+        };
+        self.tap(Hit::New, 0.8);
+        self.app.tap(Hit::Color(0));
+        self.stroke(&wobbly(&|t| [170.0 + 400.0 * t, 386.0 - 8.0 * t]), 1100.0);
+        self.stroke(&wobbly(&|t| [372.0 - 6.0 * t, 560.0 - 400.0 * t]), 1100.0);
+        for k in [-3, -2, -1, 1, 2, 3] {
+            let at = 50.0 * k as f32;
+            self.stroke(&[[370.0 + at, 373.0], [371.0 + at, 390.0]], 500.0);
+            self.stroke(&[[362.0, 382.0 + at], [378.0, 382.0 + at]], 500.0);
+        }
+        self.app.tap(Hit::Color(4));
+        let f = |x: f32| if x < 0.7 { x * x - 2.0 } else { -1.51 + (x - 0.7) * 0.5 };
+        self.stroke(&wobbly(&|t| [370.0 + 50.0 * (4.6 * t - 2.4), 382.0 - 50.0 * f(4.6 * t - 2.4)]), 800.0);
+        self.wait(2.6);
+        self.app.tap(Hit::Tool(Tool::Words));
+        self.stroke(&[[760.0, 260.0], [760.0, 260.0]], 900.0);
+        self.wait(0.3);
+        self.say("y = x^2 - 2");
+        self.wait(0.6);
+        self.tap(Hit::Tool(Tool::Pen), 0.6);
+        // Held, then carried over.
+        let mut p = Pointer { id: 1, kind: Kind::Finger, phase: Phase::Down, x: 790.0, y: 262.0, pressure: 0.5, time: self.t };
+        self.app.pointer(&p);
+        self.wait(1.0);
+        p.phase = Phase::Move;
+        for i in 1..=24 {
+            let k = i as f32 / 24.0;
+            (p.x, p.y, p.time) = (790.0 - 360.0 * k, 262.0 + 130.0 * k, self.t);
+            self.app.pointer(&p);
+            self.wait(0.03);
+        }
+        p.phase = Phase::Up;
+        self.app.pointer(&p);
+        self.wait(1.6);
+        let k = self.app.note().expect("a note").items.len() - 1;
+        if let Some([x, y]) = self.app.place(Hit::Peek(k)) {
+            (p.phase, p.x, p.y) = (Phase::Down, x, y);
+            self.app.pointer(&p);
+            self.wait(1.2);
+            p.phase = Phase::Up;
+            self.app.pointer(&p);
+            self.wait(0.5);
+        }
+        let k = self.app.note().expect("a note").items.iter().position(|i| matches!(i.body, smartnotes::model::Body::Words { .. })).expect("an equation");
+        self.tap(Hit::GraphIt(k), 1.8);
+    }
+}
+
 fn film(out: &Path) {
     let (mut f, round) = (
         Film { studio: Studio::open(1200, 750), app: App::new(1200.0, 750.0, 1.0), out, t: 0.0, shots: 0 },
@@ -179,6 +232,8 @@ fn film(out: &Path) {
     f.tap(Hit::Menu(Menu::Style), 0.7);
     f.tap(Hit::Tint(4), 0.4);
     f.tap(Hit::Template(Template::Grid), 0.8);
+    f.tap(Hit::Home, 0.8);
+    f.graph();
     f.tap(Hit::Home, 1.0);
     f.tap(Hit::Card(0), 0.9);
     f.tap(Hit::Question(0), 1.2);
@@ -217,6 +272,61 @@ fn lasso(a: &mut App) {
     a.frame(0.5);
     a.tool = Tool::Lasso;
     pen(a, &[[560.0, 330.0], [960.0, 330.0], [960.0, 760.0], [560.0, 760.0], [560.0, 340.0]], true);
+}
+
+/// A graph by hand: axes, ticks and a curve.
+fn graph(a: &mut App, f: &dyn Fn(f32) -> f32) {
+    let wobbly = |f: &dyn Fn(f32) -> [f32; 2]| -> Vec<[f32; 2]> {
+        (0..=40).map(|i| (i as f32, f(i as f32 / 40.0))).map(|(i, p)| [p[0] + (i * 0.9).sin() * 2.0, p[1] + (i * 0.7).cos() * 2.0]).collect()
+    };
+    a.tap(Hit::Color(0));
+    pen(a, &wobbly(&|t| [290.0 + 420.0 * t, 424.0 - 8.0 * t]), true);
+    pen(a, &wobbly(&|t| [504.0 - 8.0 * t, 610.0 - 400.0 * t]), true);
+    for k in [-4, -3, -2, -1, 1, 2, 3, 4] {
+        let at = 40.0 * k as f32;
+        pen(a, &[[500.0 + at, 412.0], [501.0 + at, 428.0]], true);
+        pen(a, &[[492.0, 420.0 + at], [508.0, 420.0 + at]], true);
+    }
+    a.tap(Hit::Color(4));
+    pen(a, &wobbly(&|t| [500.0 + 40.0 * (4.8 * t - 2.4), 420.0 - 40.0 * f(4.8 * t - 2.4)]), true);
+}
+
+fn say(a: &mut App, s: &str) {
+    a.tap(Hit::Tool(Tool::Words));
+    pen(a, &[[840.0, 260.0]], true);
+    s.chars().for_each(|c| a.key(c));
+    run(a, 8.0, 8.1);
+}
+
+fn tidied(a: &mut App) {
+    a.new_note();
+    a.frame(0.5);
+    graph(a, &|x| x * x - 2.0);
+    run(a, 0.5, 8.0);
+}
+
+/// A sketch that goes wrong on the right, and its equation.
+fn checked(a: &mut App) {
+    a.new_note();
+    a.frame(0.5);
+    graph(a, &|x| if x < 0.6 { x * x - 2.0 } else { -1.64 + (x - 0.6) * 0.4 });
+    run(a, 0.5, 8.0);
+    say(a, "y = x^2 - 2");
+    let k = a.note().unwrap().items.len() - 1;
+    a.tap(Hit::CheckIt(k));
+    a.tap(Hit::Tool(Tool::Pen));
+}
+
+/// A typed equation, graphed.
+fn plotted(a: &mut App, s: &str) {
+    a.new_note();
+    a.frame(0.5);
+    a.tap(Hit::Tool(Tool::Words));
+    pen(a, &[[220.0, 220.0]], true);
+    s.chars().for_each(|c| a.key(c));
+    let k = a.note().unwrap().items.len() - 1;
+    a.tap(Hit::GraphIt(k));
+    run(a, 1.0, 5.0);
 }
 
 const ALL: Can = Can { pictures: true, pdfs: true, audio: true, export: true, camera: true, dark: true, awake: true, backup: true, owner: true };
@@ -268,19 +378,82 @@ fn main() {
         }),
         ("markers", 2.0, |a| {
             a.open(1);
+            a.tap(Hit::Tool(Tool::Marker));
             a.tap(Hit::Menu(Menu::Marker));
         }),
         ("eraser", 2.0, |a| {
             a.open(1);
+            a.tap(Hit::Tool(Tool::Eraser));
             a.tap(Hit::Menu(Menu::Eraser));
         }),
         ("shapes", 2.0, |a| {
             a.open(1);
+            a.tap(Hit::Tool(Tool::Shape));
             a.tap(Hit::Menu(Menu::Shape));
         }),
         ("words", 2.0, |a| {
             a.open(1);
+            a.tap(Hit::Tool(Tool::Words));
             a.tap(Hit::Menu(Menu::Words));
+        }),
+        ("with-marker", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Marker));
+        }),
+        ("with-eraser", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Eraser));
+        }),
+        ("with-lasso", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Lasso));
+        }),
+        ("with-shapes", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Shape));
+        }),
+        ("with-words", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Words));
+        }),
+        ("with-question", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Tool(Tool::Question));
+        }),
+        ("on-sheet", 2.0, |a| {
+            a.open(6);
+            a.tap(Hit::Tool(Tool::Question));
+        }),
+        ("with-dark", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Set(Set::Theme(Theme::Dark)));
+            a.open(1);
+        }),
+        ("with-fountain", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Nib(smartnotes::model::Nib::Fountain));
+            a.tap(Hit::Color(4));
+        }),
+        ("with-brush", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Nib(smartnotes::model::Nib::Brush));
+            a.tap(Hit::Color(6));
+        }),
+        ("with-pencil", 2.0, |a| {
+            a.open(1);
+            a.tap(Hit::Nib(smartnotes::model::Nib::Pencil));
+            a.tap(Hit::Color(10));
+        }),
+        ("sliding", 2.0, |a| {
+            a.open(1);
+            a.frame(0.5);
+            let [x, y] = a.place(Hit::Weight).unwrap();
+            a.pointer(&Pointer { id: 1, kind: Kind::Pen, phase: Phase::Down, x: x + 20.0, y, pressure: 0.5, time: 0.6 });
+        }),
+        ("tucked", 6.0, |a| {
+            a.open(1);
+            a.frame(0.5);
+            pen(a, &wave(460.0, 700.0), true);
         }),
         ("insert", 2.0, |a| {
             a.can = ALL;
@@ -301,6 +474,59 @@ fn main() {
             a.tap(Hit::Panel);
         }),
         ("lasso", 2.5, lasso),
+        ("graph-rough", 3.5, |a| {
+            a.new_note();
+            a.frame(0.5);
+            graph(a, &|x| x * x - 2.0);
+        }),
+        ("graph-tidy", 5.5, |a| {
+            a.new_note();
+            a.frame(0.5);
+            graph(a, &|x| x * x - 2.0);
+        }),
+        ("graph-typed", 8.5, |a| {
+            tidied(a);
+            say(a, "y = x^2 - 2");
+        }),
+        ("graph-checked", 14.0, checked),
+        ("graph-lifted", 10.6, |a| {
+            tidied(a);
+            say(a, "y = x^2 - 2");
+            a.tap(Hit::Tool(Tool::Pen));
+            run(a, 8.1, 9.0);
+            let p = |phase, x, y, time| Pointer { id: 1, kind: Kind::Finger, phase, x, y, pressure: 0.5, time };
+            a.pointer(&p(Phase::Down, 860.0, 260.0, 9.0));
+            run(a, 9.0, 10.5);
+            a.pointer(&p(Phase::Move, 600.0, 420.0, 10.5));
+        }),
+        ("graph-plot", 6.0, |a| {
+            plotted(a, "y = x^3 - 3x");
+            let [x, y] = a.place(Hit::PlotIn).unwrap();
+            a.pointer(&Pointer { id: 1, kind: Kind::Pen, phase: Phase::Down, x, y: y - 260.0, pressure: 0.5, time: 5.0 });
+            a.pointer(&Pointer { id: 1, kind: Kind::Pen, phase: Phase::Up, x, y: y - 260.0, pressure: 0.5, time: 5.0 });
+        }),
+        ("graph-wave", 8.0, |a| {
+            plotted(a, "y = 2sin(x)");
+        }),
+        ("graph-peek", 14.0, |a| {
+            checked(a);
+            run(a, 8.0, 10.0);
+            let k = a.note().unwrap().items.len() - 1;
+            let [x, y] = a.place(Hit::Peek(k)).unwrap();
+            a.pointer(&Pointer { id: 1, kind: Kind::Finger, phase: Phase::Down, x, y, pressure: 0.5, time: 13.0 });
+        }),
+        ("graph-odd", 8.0, |a| plotted(a, "y = 1/(x - 1)")),
+        ("graph-steep", 8.0, |a| plotted(a, "y = x^2 - 40")),
+        ("graph-dark", 14.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Set(Set::Theme(Theme::Dark)));
+            checked(a);
+        }),
+        ("graph-night", 8.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Set(Set::Theme(Theme::Dark)));
+            plotted(a, "y = 2sin(x)");
+        }),
         ("recolor", 2.5, |a| {
             lasso(a);
             a.menu_at = [760.0, 300.0];

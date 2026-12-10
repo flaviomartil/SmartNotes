@@ -1,6 +1,6 @@
 //! The library: a drawer of folders on the left, notes on the right.
 use crate::app::*;
-use crate::chrome::on_lime;
+use crate::chrome::on_pick;
 use crate::draw::{rect, Camera, Face, Rect, EDGE};
 use crate::icons::*;
 use crate::settings::Topic;
@@ -55,9 +55,8 @@ impl App {
         } else if self.section != Section::Trash {
             let b = rect(self.w - 100.0, self.h - 100.0, 64.0, 64.0);
             let l = &mut self.scene.ui;
-            l.block(b, 18.0);
-            l.round(b, 18.0, 0.0, INK, INK);
-            icon(l, PLUS, b.x + 32.0, b.y + 32.0, 1.2, LIME);
+            l.raised(b, 18.0, PICK);
+            icon(l, PLUS, b.x + 32.0, b.y + 32.0, 1.2, CARD);
             self.hit(b, Hit::New);
         }
         if over {
@@ -166,18 +165,18 @@ impl App {
         if on {
             l.chosen(c, 14.0);
         }
-        let color = if color == TEXT { on_lime(on) } else { color };
+        let color = if color == TEXT { on_pick(on) } else { color };
         icon(l, glyph, 36.0 + set_in, y + H / 2.0, 0.95, color);
         if names {
             let t = &mut self.scene.text;
             let face = if on { Face::SemiBold } else { Face::Regular };
             let x = 68.0 + set_in;
             let name = t.fit(face, 17.0, name, w - 62.0 - x);
-            l.text(t, face, 17.0, x, y + 32.0, if hit == Hit::NewFolder { SOFT } else { on_lime(on) }, &name);
+            l.text(t, face, 17.0, x, y + 32.0, if hit == Hit::NewFolder { SOFT } else { on_pick(on) }, &name);
             if let Some(n) = n {
                 let n = n.to_string();
                 let nw = t.width(Face::Regular, 15.0, &n);
-                l.text(t, face, 15.0, w - 30.0 - nw, y + 31.0, if on { INK } else { SOFT }, &n);
+                l.text(t, face, 15.0, w - 30.0 - nw, y + 31.0, if on { CARD } else { SOFT }, &n);
             }
         }
         self.hit(c, hit);
@@ -254,7 +253,7 @@ impl App {
                     if self.shelf.view == view {
                         l.chosen(c, 14.0);
                     }
-                    icon(l, glyph, c.x + 24.0, c.y + 21.0, 0.8, on_lime(self.shelf.view == view));
+                    icon(l, glyph, c.x + 24.0, c.y + 21.0, 0.8, on_pick(self.shelf.view == view));
                     spots.push((c, Hit::Look(view)));
                 }
             }
@@ -289,9 +288,9 @@ impl App {
         let Some(p) = &self.picked else { return };
         let on = p.contains(&i);
         let l = &mut self.scene.mid;
-        l.round(rect(x, y, 28.0, 28.0), 8.0, EDGE, if on { LIME } else { CARD }, if on { INK } else { SOFT });
+        l.round(rect(x, y, 28.0, 28.0), 8.0, EDGE, if on { PICK } else { CARD }, if on { CARD } else { SOFT });
         if on {
-            icon(l, CHECK, x + 14.0, y + 14.0, 0.65, INK);
+            icon(l, CHECK, x + 14.0, y + 14.0, 0.65, CARD);
         }
     }
 
@@ -373,16 +372,16 @@ impl App {
             let folder = self.shelf.folders.iter().find(|f| Some(f.id) == n.folder).map_or("", |f| &f.name);
             let l = &mut self.scene.mid;
             let t = &mut self.scene.text;
-            l.crop(r, 6.0, if picked { LIME } else { CARD }, TEXT, false);
+            l.crop(r, 6.0, if picked { PICK } else { CARD }, TEXT, false);
             if k > 0 && !picked {
                 l.fill(rect(c.x + 94.0, c.y, c.w - 118.0, 1.0), LINE);
             }
             let name = t.fit(Face::SemiBold, 18.0, &n.name, c.w * 0.5);
-            let end = l.text(t, Face::SemiBold, 18.0, c.x + 94.0, c.y + 38.0, on_lime(picked), &name);
+            let end = l.text(t, Face::SemiBold, 18.0, c.x + 94.0, c.y + 38.0, on_pick(picked), &name);
             if n.starred {
-                icon(l, STAR, end + 16.0, c.y + 32.0, 0.6, on_lime(picked));
+                icon(l, STAR, end + 16.0, c.y + 32.0, 0.6, on_pick(picked));
             }
-            l.text(t, Face::Regular, 15.0, c.x + 94.0, c.y + 62.0, if picked { INK } else { SOFT }, &caption);
+            l.text(t, Face::Regular, 15.0, c.x + 94.0, c.y + 62.0, if picked { CARD } else { SOFT }, &caption);
             if self.picked.is_none() {
                 let fw = t.width(Face::Regular, 15.0, folder);
                 l.text(t, Face::Regular, 15.0, c.right() - 28.0 - fw, c.y + 48.0, SOFT, folder);
@@ -449,8 +448,8 @@ impl App {
             let w = t.width(Face::SemiBold, 15.0, &name) + 24.0;
             let b = rect(p[0] - w / 2.0, p[1] - 15.0, w, 30.0);
             let l = &mut self.scene.mid;
-            l.round(b, 8.0, EDGE, if picked { LIME } else { CARD }, TEXT);
-            l.text_mid(t, Face::SemiBold, 15.0, p[0], p[1] + 5.0, on_lime(picked), &name);
+            l.round(b, 8.0, EDGE, if picked { PICK } else { CARD }, TEXT);
+            l.text_mid(t, Face::SemiBold, 15.0, p[0], p[1] + 5.0, on_pick(picked), &name);
             self.hit(b.grow(6.0), Hit::Card(n));
         }
     }

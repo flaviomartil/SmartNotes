@@ -1,6 +1,7 @@
 //! Everything that pops up from a button.
 use crate::app::*;
-use crate::chrome::on_lime;
+use crate::chrome::on_pick;
+use crate::dock::place_of;
 use crate::draw::{rect, Face, Layer, Rect, EDGE};
 use crate::icons::*;
 use crate::model::{List, Look, Nib, Point, Side, State};
@@ -48,12 +49,27 @@ const COLORS: f32 = 4.0 * 46.0;
 impl App {
     /// The box a menu sits in, kept on screen.
     pub(crate) fn popup(&mut self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        let y = y.clamp(8.0, (self.h - h - 16.0).max(8.0)).round() - 12.0 * (1.0 - self.pop.now(self.now));
+        self.popup_from(x, y, w, h, -12.0)
+    }
+
+    /// A menu that slides into place from `from` further down.
+    fn popup_from(&mut self, x: f32, y: f32, w: f32, h: f32, from: f32) -> Rect {
+        let y = y.clamp(8.0, (self.h - h - 16.0).max(8.0)).round() + from * (1.0 - self.pop.now(self.now));
         let r = rect(x.clamp(8.0, (self.w - w - 12.0).max(8.0)).round(), y, w, h);
         let l = &mut self.scene.ui;
         l.raised(r, 16.0, CARD);
         self.hit(r.grow(8.0), Hit::Chrome);
         r
+    }
+
+    /// The box of a menu that opens from the `i`th tool.
+    fn popup_at(&mut self, i: usize, h: f32) -> Rect {
+        let (c, b) = (self.spot(i), self.dock_box());
+        let x = c.x + c.w / 2.0 - WIDE / 2.0;
+        match self.floor() < self.h {
+            true => self.popup_from(x, b.y - 18.0 - h, WIDE, h, 12.0),
+            false => self.popup(x, b.bottom() + 10.0, WIDE, h),
+        }
     }
 
     fn rows(&mut self, rows: Vec<Row>, x: f32, y: f32) {
@@ -69,12 +85,12 @@ impl App {
             let c = rect(b.x + 6.0, b.y + 8.0 + i as f32 * h, b.w - 12.0, h);
             let l = &mut self.scene.ui;
             if r.on {
-                l.round(rect(c.x + 2.0, c.y + 2.0, c.w - 4.0, h - 4.0), 10.0, 0.0, LIME, LIME);
+                l.round(rect(c.x + 2.0, c.y + 2.0, c.w - 4.0, h - 4.0), 10.0, 0.0, PICK, PICK);
             }
-            icon(l, r.icon, c.x + 28.0, c.y + h / 2.0, 0.9, r.color.unwrap_or(on_lime(r.on)));
-            l.text(&mut self.scene.text, Face::Regular, 17.0, c.x + 56.0, c.y + h / 2.0 + 6.0, on_lime(r.on), &r.label);
+            icon(l, r.icon, c.x + 28.0, c.y + h / 2.0, 0.9, r.color.unwrap_or(on_pick(r.on)));
+            l.text(&mut self.scene.text, Face::Regular, 17.0, c.x + 56.0, c.y + h / 2.0 + 6.0, on_pick(r.on), &r.label);
             if r.on {
-                icon(l, CHECK, c.right() - 24.0, c.y + h / 2.0, 0.75, INK);
+                icon(l, CHECK, c.right() - 24.0, c.y + h / 2.0, 0.75, CARD);
             }
             self.hit(c, r.hit);
         }
@@ -91,7 +107,7 @@ impl App {
             if *on {
                 l.chosen(c, 12.0);
             }
-            let (face, ink) = if *on { (Face::SemiBold, INK) } else { (Face::Regular, SOFT) };
+            let (face, ink) = if *on { (Face::SemiBold, CARD) } else { (Face::Regular, SOFT) };
             l.text_mid(&mut self.scene.text, face, 15.0, c.x + w / 2.0, c.y + r.h / 2.0 + 5.0, ink, name);
             self.hit(c, *hit);
         }
@@ -106,7 +122,7 @@ impl App {
             let (cx, cy) = (c.x + w / 2.0, c.y + r.h / 2.0);
             let l = &mut self.scene.ui;
             if i == on {
-                // Some of these colours would vanish on lime.
+                // Some of these colours would vanish on black.
                 l.round(rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 12.0, EDGE, BASE, TEXT);
             }
             l.round(rect(cx - s, cy - s, 2.0 * s, 2.0 * s), *s, 1.0, color, rim);
@@ -115,7 +131,7 @@ impl App {
     }
 
     /// The edge of a dab of colour, so it shows up whatever it's on.
-    fn rim(&self, c: Rgba) -> Rgba {
+    pub(crate) fn rim(&self, c: Rgba) -> Rgba {
         match () {
             _ if self.dark() && dark(c) => SOFT,
             _ if c == PAPER => IDLE,
@@ -136,6 +152,16 @@ impl App {
         l.round(round(k), k, 1.0, c, rim);
     }
 
+    /// Every colour at once.
+    pub(crate) fn wheel(&mut self, r: Rect) {
+        let q = rect(r.x + r.w / 2.0 - 14.0, r.y + r.h / 2.0 - 14.0, 28.0, 28.0);
+        let l = &mut self.scene.ui;
+        for (k, c) in [PINK, AMBER, COBALT, MINT].into_iter().enumerate() {
+            l.fill(rect(q.x + (k % 2) as f32 * 14.0, q.y + (k / 2) as f32 * 14.0, 14.0, 14.0), c);
+        }
+        l.crop(q, 14.0, CARD, TEXT, false);
+    }
+
     /// The pen colours, then ones of your own.
     fn palette(&mut self, x: f32, y: f32, on: Rgba) {
         let at = |i: usize| rect(x + (i % 6) as f32 * 46.0, y + (i / 6) as f32 * 46.0, 46.0, 46.0);
@@ -152,11 +178,7 @@ impl App {
         let b = at(22);
         icon(l, DROPPER, b.x + 23.0, b.y + 23.0, 0.95, TEXT);
         let m = at(23);
-        let q = rect(m.x + 9.0, m.y + 9.0, 28.0, 28.0);
-        for (k, c) in [PINK, AMBER, COBALT, MINT].into_iter().enumerate() {
-            l.fill(rect(q.x + (k % 2) as f32 * 14.0, q.y + (k / 2) as f32 * 14.0, 14.0, 14.0), c);
-        }
-        l.crop(q, 14.0, CARD, TEXT, false);
+        self.wheel(m);
         self.hit(b, Hit::Dropper);
         self.hit(m, Hit::Menu(Menu::Colors));
     }
@@ -171,7 +193,7 @@ impl App {
             self.scene.ui.chosen(c.grow(-3.0), 12.0);
         }
         self.hit(c, hit);
-        on_lime(on)
+        on_pick(on)
     }
 
     pub(crate) fn draw_menu(&mut self) {
@@ -182,13 +204,11 @@ impl App {
         }
         let kit = self.shelf.kit;
         let under = self.head() + 8.0;
-        let below = |i: usize| (self.spot(i).x - 128.0, under);
         let [mx, my] = self.menu_at;
         match menu {
-            Menu::Pen => self.draw_pens(below(0)),
+            Menu::Pen => self.draw_pens(),
             Menu::Marker => {
-                let (x, y) = below(1);
-                let b = self.popup(x, y, WIDE, 198.0);
+                let b = self.popup_at(1, 198.0);
                 for (i, c) in MARKERS.into_iter().enumerate() {
                     let r = rect(b.x + 16.0 + i as f32 * 46.0, b.y + 12.0, 46.0, 46.0);
                     self.swatch(r, c, kit.marker == c);
@@ -200,8 +220,7 @@ impl App {
                 self.choices(rect(b.x + 16.0, b.y + 150.0, b.w - 32.0, 38.0), &[("Freehand", Hit::Straight(false), !kit.straight), ("Straight", Hit::Straight(true), kit.straight)]);
             }
             Menu::Eraser => {
-                let (x, y) = below(2);
-                let b = self.popup(x, y, WIDE, 246.0);
+                let b = self.popup_at(2, 246.0);
                 self.choices(rect(b.x + 16.0, b.y + 16.0, b.w - 32.0, 44.0), &[("Whole stroke", Hit::Rub(false), !kit.rub), ("Part of it", Hit::Rub(true), kit.rub)]);
                 self.dots(rect(b.x + 16.0, b.y + 68.0, b.w - 32.0, 72.0), &[5.0, 10.0, 17.0], kit.rub_size as usize, IDLE, Hit::RubSize);
                 self.divider(b, b.y + 144.0);
@@ -209,22 +228,20 @@ impl App {
                     let r = rect(b.x + 6.0, b.y + 145.0 + i as f32 * 50.0, b.w - 12.0, 50.0);
                     let l = &mut self.scene.ui;
                     if on {
-                        l.round(r.grow(-2.0), 10.0, 0.0, LIME, LIME);
-                        icon(l, CHECK, r.right() - 24.0, r.y + 25.0, 0.75, INK);
+                        l.round(r.grow(-2.0), 10.0, 0.0, PICK, PICK);
+                        icon(l, CHECK, r.right() - 24.0, r.y + 25.0, 0.75, CARD);
                     }
-                    icon(l, glyph, r.x + 26.0, r.y + 25.0, 0.9, on_lime(on));
-                    l.text(&mut self.scene.text, Face::Regular, 17.0, r.x + 52.0, r.y + 31.0, on_lime(on), name);
+                    icon(l, glyph, r.x + 26.0, r.y + 25.0, 0.9, on_pick(on));
+                    l.text(&mut self.scene.text, Face::Regular, 17.0, r.x + 52.0, r.y + 31.0, on_pick(on), name);
                     self.hit(r, hit);
                 }
             }
             Menu::Lasso => {
-                let (x, y) = below(3);
-                let b = self.popup(x, y, WIDE, 76.0);
+                let b = self.popup_at(3, 76.0);
                 self.choices(rect(b.x + 16.0, b.y + 16.0, b.w - 32.0, 44.0), &[("Freehand", Hit::LassoBox(false), !kit.lasso_box), ("Box", Hit::LassoBox(true), kit.lasso_box)]);
             }
             Menu::Shape => {
-                let (x, y) = below(4);
-                let b = self.popup(x, y, WIDE, 182.0);
+                let b = self.popup_at(4, 182.0);
                 let all = [(Shape::Any, SCRIBBLE, "Any"), (Shape::Line, LINE_, "Line"), (Shape::Arrow, ARROW, "Arrow"), (Shape::Box, BOX, "Box"), (Shape::Ellipse, ROUND, "Circle"), (Shape::Triangle, TRIANGLE, "Triangle")];
                 let w = (b.w - 16.0) / 3.0;
                 for (i, (s, glyph, name)) in all.into_iter().enumerate() {
@@ -234,17 +251,17 @@ impl App {
                     if on {
                         l.chosen(c.grow(-5.0), 12.0);
                     }
-                    icon(l, glyph, c.x + w / 2.0, c.y + 35.0, 1.3, on_lime(on));
-                    l.text_mid(&mut self.scene.text, Face::Regular, 15.0, c.x + w / 2.0, c.y + 73.0, on_lime(on), name);
+                    icon(l, glyph, c.x + w / 2.0, c.y + 35.0, 1.3, on_pick(on));
+                    l.text_mid(&mut self.scene.text, Face::Regular, 15.0, c.x + w / 2.0, c.y + 73.0, on_pick(on), name);
                     self.hit(c, Hit::Shape(s));
                 }
             }
-            Menu::Words => self.draw_styles(below(5)),
+            Menu::Words => self.draw_styles(),
             Menu::Recolor => {
                 let b = self.popup(mx - WIDE / 2.0, my + 20.0, WIDE, COLORS + 24.0);
                 self.palette(b.x + 16.0, b.y + 12.0, [0; 4]);
             }
-            Menu::Colors => self.draw_mixer(mx - WIDE / 2.0, under.max(my - 330.0)),
+            Menu::Colors => self.draw_mixer(mx - WIDE / 2.0, under.max((my - 330.0).min(self.floor() - 328.0))),
             Menu::Style => {
                 let Screen::Note(i) = self.screen else { return };
                 let w = 460f32.min(self.w - 24.0);
@@ -266,6 +283,7 @@ impl App {
                     v.push(row(NOTE, "PDF", Hit::Pdf));
                 }
                 v.push(row(WORDS, "Text box", Hit::Tool(Tool::Words)));
+                v.push(row(GRAPH, "Graph", Hit::Equation));
                 if self.can.audio && self.recording.is_none() {
                     v.push(row(MIC, "Record sound", Hit::Record));
                 }
@@ -317,11 +335,11 @@ impl App {
                     if on {
                         l.chosen(r.grow(-2.0), 12.0);
                     }
-                    icon(l, if on { STOP } else { PLAY }, r.x + 28.0, r.y + 26.0, 0.85, on_lime(on));
+                    icon(l, if on { STOP } else { PLAY }, r.x + 28.0, r.y + 26.0, 0.85, on_pick(on));
                     let t = &mut self.scene.text;
-                    l.text(t, Face::Regular, 18.0, r.x + 54.0, r.y + 32.0, on_lime(on), &format!("Recording {}", k + 1));
-                    l.text(t, Face::Regular, 16.0, r.x + 172.0, r.y + 32.0, if on { INK } else { SOFT }, &store::length(c.seconds));
-                    icon(l, TRASH, r.right() - 28.0, r.y + 26.0, 0.85, on_lime(on));
+                    l.text(t, Face::Regular, 18.0, r.x + 54.0, r.y + 32.0, on_pick(on), &format!("Recording {}", k + 1));
+                    l.text(t, Face::Regular, 16.0, r.x + 172.0, r.y + 32.0, if on { CARD } else { SOFT }, &store::length(c.seconds));
+                    icon(l, TRASH, r.right() - 28.0, r.y + 26.0, 0.85, on_pick(on));
                     self.hit(r, Hit::Clip(k));
                     self.hit(rect(r.right() - 56.0, r.y, 56.0, 52.0), Hit::DropClip(k));
                 }
@@ -436,9 +454,9 @@ impl App {
     }
 
     /// Nibs, sizes, colours, and pens kept for later.
-    fn draw_pens(&mut self, (x, y): (f32, f32)) {
+    fn draw_pens(&mut self) {
         let kit = self.shelf.kit;
-        let b = self.popup(x, y, WIDE, 250.0 + COLORS);
+        let b = self.popup_at(place_of(self.tool), 250.0 + COLORS);
         let nibs = [(Nib::Ball, "Ball"), (Nib::Fountain, "Fountain"), (Nib::Brush, "Brush"), (Nib::Pencil, "Pencil")];
         let w = (b.w - 16.0) / 4.0;
         for (i, (nib, name)) in nibs.into_iter().enumerate() {
@@ -448,8 +466,8 @@ impl App {
             if on {
                 l.chosen(rect(c.x + 4.0, c.y + 4.0, w - 8.0, 82.0), 12.0);
             }
-            sample(l, nib, 1.9, rect(c.x + 14.0, c.y + 10.0, w - 28.0, 50.0), on_lime(on));
-            l.text_mid(&mut self.scene.text, Face::Regular, 14.0, c.x + w / 2.0, c.y + 76.0, on_lime(on), name);
+            sample(l, nib, 1.9, rect(c.x + 14.0, c.y + 10.0, w - 28.0, 50.0), on_pick(on));
+            l.text_mid(&mut self.scene.text, Face::Regular, 14.0, c.x + w / 2.0, c.y + 76.0, on_pick(on), name);
             self.hit(c, Hit::Nib(nib));
         }
         self.divider(b, b.y + 94.0);
@@ -482,10 +500,10 @@ impl App {
     }
 
     /// How typed words look.
-    fn draw_styles(&mut self, (x, y): (f32, f32)) {
+    fn draw_styles(&mut self) {
         let kit = self.shelf.kit;
         let k = kit.look;
-        let b = self.popup(x, y, WIDE, 222.0 + COLORS);
+        let b = self.popup_at(place_of(Tool::Words), 222.0 + COLORS);
         let w = (b.w - 32.0) / 4.0;
         for (i, s) in [18.0, 22.0, 28.0, 36.0].into_iter().enumerate() {
             let c = rect(b.x + 16.0 + i as f32 * w, b.y + 10.0, w, 56.0);

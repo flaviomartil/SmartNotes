@@ -2,7 +2,7 @@
 
 A fast handwritten notes app for Android tablets.
 
-![Browsing notes, then writing, drawing, moving and typing on a new page](docs/media/demo.gif)
+![Browsing notes, then writing, drawing, moving, typing and graphing](docs/media/demo.gif)
 
 ## What it does
 
@@ -13,6 +13,9 @@ A fast handwritten notes app for Android tablets.
 | Highlight | Freehand or ruler-straight |
 | Erase | Whole strokes, or just the part you rub |
 | Draw shapes | Draw one roughly and it comes out tidy, or pick one and drag |
+| Sketch graphs | Rough axes and curves straighten themselves when you lift the pen. One tap undoes it |
+| Graph equations | Type `y = x^2 - 4` and see it beside your work. Drag, zoom, tap to read points |
+| Check a graph | Drop a typed equation on one you drew. Only the part that's off turns red |
 | Select | Circle anything to move, resize, recolour, copy or paste it |
 | Type | Text boxes in four sizes, plain or bold |
 | Add | Pictures, photos from the camera, PDFs to write on, and sound recordings |
@@ -25,14 +28,15 @@ A fast handwritten notes app for Android tablets.
 
 Notes save themselves on the tablet. Nothing is sent anywhere.
 
-The tools slide away while you write and come back when you stop. Box your
-questions and tap a number to work on one at a time.
+Your pens stand in a tray at the foot of the page, with the one in use pulled
+up and its sizes and colours beside it. They slide away while you write and
+come back when you stop. Box your questions and tap a number to work on one at a time.
 
 ## Not yet
 
-- **Checking math.** You can box a question, but its marks in the sample note
+- **Checking written math.** You can box a question, but its marks in the sample note
   are a scripted demo. The app can't read handwriting, so your own lines stay
-  grey. [The plan](docs/backend.md).
+  grey. Only graphs get checked. [The plan](docs/backend.md).
 - **Searching handwriting.** Search finds note names and typed words.
 - Syncing between devices.
 
@@ -44,9 +48,10 @@ questions and tap a number to work on one at a time.
 | Undo, redo | Two-finger tap, three-finger tap |
 | Erase quickly | Hold the pen's button (or choose what it does in Settings) |
 | Straighten a line | Hold the pen still at the end of it |
+| Check a graph you drew | Hold a typed equation, then drag it onto the graph |
 | A note's menu | Hold the note |
 | Paste | Hold a finger on the page |
-| A tool's settings | Tap the tool again |
+| All of a tool's settings | Tap the tool again |
 
 ## Build it
 

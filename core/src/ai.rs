@@ -96,8 +96,8 @@ impl App {
         let b = rect(r.x + 20.0, r.bottom() - 62.0, 176.0, 48.0);
         let l = &mut self.scene.ui;
         l.chosen(b, 14.0);
-        icon(l, PLAY, b.x + 28.0, b.y + 24.0, 0.8, INK);
-        l.text(&mut self.scene.text, Face::SemiBold, 17.0, b.x + 50.0, b.y + 30.0, INK, "Play the demo");
+        icon(l, PLAY, b.x + 28.0, b.y + 24.0, 0.8, CARD);
+        l.text(&mut self.scene.text, Face::SemiBold, 17.0, b.x + 50.0, b.y + 30.0, CARD, "Play the demo");
         self.hit(b, Hit::PlayDemo);
         c.y = r.bottom() + 36.0;
     }
@@ -110,7 +110,7 @@ impl App {
         let l = &mut self.scene.ui;
         if solved && party {
             let o = 9.0;
-            l.frame(rect(f.x + o, f.y + o, f.w, f.h), EDGE, LIME, INK);
+            l.frame(rect(f.x + o, f.y + o, f.w, f.h), EDGE, INK, INK);
             l.frame(f, EDGE, PAPER, INK);
         } else {
             l.frame(f, EDGE, alpha(PAPER, 0.0), INK);

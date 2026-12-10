@@ -72,6 +72,23 @@ pub enum Body {
     /// `ticks` has a bit for each ticked line of a checklist.
     Words { text: String, size: f32, color: Rgba, look: Look, ticks: u64 },
     Picture(Id),
+    Graph(Graph),
+    /// Says a drawn graph should be of this typed equation. `at` is where on it
+    /// the equation was dropped, 0 to 1. `worth` is how much each tick counts.
+    Link { text: String, at: [f32; 2], worth: f32 },
+    // A saved note knows these by their order, so new ones go last.
+}
+
+/// An equation's graph, and which part of it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Graph {
+    pub text: String,
+    /// The middle, and how far it reaches to either side of that.
+    pub mid: [f32; 2],
+    pub half: f32,
+    /// How many times further up and down the same distance goes.
+    pub tall: f32,
+    pub color: Rgba,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +109,13 @@ impl Item {
     pub fn ink(points: Vec<Point>, nib: Nib, color: Rgba) -> Self {
         let b = around(&points);
         Item::new(Body::Ink { points, nib, color }, b)
+    }
+    /// The same stroke along other points.
+    pub fn retrace(&mut self, new: Vec<Point>) {
+        self.bounds = around(&new);
+        if let Body::Ink { points, .. } = &mut self.body {
+            *points = new;
+        }
     }
     /// Turns ink about (ox, oy). Nothing else turns.
     pub fn turn(&mut self, by: f32, ox: f32, oy: f32) {
@@ -130,13 +154,13 @@ impl Item {
         match &mut self.body {
             Body::Ink { points, .. } => points.iter_mut().for_each(|p| *p = Point { x: ox + (p.x - ox) * k, y: oy + (p.y - oy) * k, r: p.r * k }),
             Body::Words { size, .. } => *size *= k,
-            Body::Picture(_) => {}
+            _ => {}
         }
     }
     pub fn recolor(&mut self, c: Rgba) {
         match &mut self.body {
-            Body::Ink { color, .. } | Body::Words { color, .. } => *color = c,
-            Body::Picture(_) => {}
+            Body::Ink { color, .. } | Body::Words { color, .. } | Body::Graph(Graph { color, .. }) => *color = c,
+            _ => {}
         }
     }
     pub fn middle(&self) -> [f32; 2] {
@@ -152,14 +176,14 @@ impl Item {
             (x - a.x - dx * t).hypot(y - a.y - dy * t) < reach + a.r
         };
         match self.points() {
-            [] => self.bounds.has(x, y),
+            [] => !matches!(self.body, Body::Link { .. }) && self.bounds.has(x, y),
             [p] => near(p, p),
             ps => ps.windows(2).any(|s| near(&s[0], &s[1])),
         }
     }
 }
 
-fn around(points: &[Point]) -> Rect {
+pub(crate) fn around(points: &[Point]) -> Rect {
     let mut b: Option<Rect> = None;
     for p in points {
         let r = rect(p.x, p.y, 0.0, 0.0);

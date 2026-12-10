@@ -167,14 +167,14 @@ fn circle() -> Note {
 
 fn forces() -> Note {
     let white = PAPER;
-    let (sky, hot, lime) = (rgb(0x3fb2ff), rgb(0xff8a1f), LIME);
+    let (sky, hot, sun) = (SKY, rgb(0xff8a1f), AMBER);
     Draft::new(4, "Forces", AMBER, Some(PHYSICS))
         .paper(Template::Dots, 4)
         .hand("block on a ramp", 72.0, 132.0, 54.0, white)
         .shape(Shape::Line, [180.0, 760.0], [960.0, 760.0], 2.6, white)
         .shape(Shape::Line, [180.0, 760.0], [960.0, 370.0], 2.6, white)
         .shape(Shape::Line, [960.0, 370.0], [960.0, 760.0], 2.6, white)
-        .curve(0.0, 1.0, Nib::Ball, 2.6, lime, |t| {
+        .curve(0.0, 1.0, Nib::Ball, 2.6, sun, |t| {
             let p = [[520.0, 590.0], [460.0, 470.0], [580.0, 410.0], [640.0, 530.0], [520.0, 590.0]];
             let k = (t * 4.0).min(3.999);
             let (i, f) = (k as usize, k.fract());
@@ -187,7 +187,7 @@ fn forces() -> Note {
         .hand("N", 426.0, 320.0, 38.0, sky)
         .hand("friction", 690.0, 396.0, 36.0, PINK)
         .hand("θ", 270.0, 748.0, 34.0, white)
-        .hand("F=ma", 72.0, 900.0, 52.0, lime)
+        .hand("F=ma", 72.0, 900.0, 52.0, sun)
         .hand("N=mg cos θ", 72.0, 990.0, 42.0, sky)
         .hand("pull down the ramp is mg sin θ", 72.0, 1080.0, 38.0, hot)
         .0
@@ -211,7 +211,7 @@ fn week() -> Note {
 
 fn cells() -> Note {
     let green = rgb(0x0f9d6b);
-    Draft::new(6, "Plant cell", LIME, None)
+    Draft::new(6, "Plant cell", SKY, None)
         .paper(Template::Blank, 2)
         .hand("plant cell", 72.0, 132.0, 56.0, INK)
         .shape(Shape::Box, [250.0, 260.0], [850.0, 800.0], 5.0, green)

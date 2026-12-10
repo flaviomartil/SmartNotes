@@ -1,9 +1,11 @@
 //! SmartNotes itself: what each tap, key and gesture does.
 //! Shells call `pointer` and `key`, then `frame`, then sleep until `wake`.
 use crate::demo::{self, Step};
+use crate::dock::{place_of, Dock};
 use crate::draw::{rect, Camera, Rect, Scene, Shape as Mark};
 use crate::lock::Pad;
-use crate::model::{page_at, Body, Clip, Id, Item, Look, Nib, Note, State, Template, Undo, PAGE_W, STRIDE};
+use crate::graph::Aid;
+use crate::model::{page_at, Body, Clip, Graph, Id, Item, Look, Nib, Note, State, Template, Undo, PAGE_W, STRIDE};
 use crate::settings::{Set, Theme, Topic};
 use crate::shapes::Shape;
 use crate::lock::Goal;
@@ -71,6 +73,8 @@ pub enum Tool {
 pub struct Kit {
     pub nib: Nib,
     pub color: Rgba,
+    /// The last colour picked that isn't always in the tray.
+    pub extra: Rgba,
     /// Size of each nib.
     pub sizes: [u8; 4],
     pub marker: Rgba,
@@ -92,6 +96,7 @@ impl Default for Kit {
         Kit {
             nib: Nib::Ball,
             color: INK,
+            extra: VIOLET,
             sizes: [1, 1, 2, 2],
             marker: MARKERS[0],
             marker_size: 1,
@@ -217,6 +222,8 @@ pub enum Hit {
     GoQuestion(usize, usize),
     // Editor
     Home,
+    /// Bring the tools back up.
+    Untuck,
     Tool(Tool),
     Nib(Nib),
     Size(u8),
@@ -238,6 +245,8 @@ pub enum Hit {
     /// Dragged on, to mix a colour.
     Hue,
     Shade,
+    /// Slid along, to change the pen's size.
+    Weight,
     UsePen(u8),
     SavePen,
     Undo,
@@ -270,6 +279,25 @@ pub enum Hit {
     StopRecording,
     Clip(usize),
     DropClip(usize),
+    // Graphs
+    /// Open this one, to move around in it.
+    Plot(usize),
+    PlotIn,
+    PlotOut,
+    PlotFit,
+    PlotMove,
+    PlotDrop,
+    /// Start an equation.
+    Equation,
+    /// Draw this equation's graph.
+    GraphIt(usize),
+    /// Check the graph nearest this equation against it.
+    CheckIt(usize),
+    /// Held, to see where the curve should go.
+    Peek(usize),
+    Worth(usize),
+    Unlink(usize),
+    UndoTidy,
     // Selected ink
     Cut,
     Copy,
@@ -379,6 +407,14 @@ impl Ease {
         }
         let k = ((t - self.start) / self.len).clamp(0.0, 1.0) as f32;
         self.from + (self.to - self.from) * (1.0 - (1.0 - k).powi(3))
+    }
+    /// As `now`, but overshoots a little and settles.
+    pub fn spring(&self, t: f64) -> f32 {
+        if t >= self.start + self.len {
+            return self.to;
+        }
+        let k = ((t - self.start) / self.len).clamp(0.0, 1.0) as f32 - 1.0;
+        self.from + (self.to - self.from) * (1.0 + 2.3 * k.powi(3) + 1.3 * k.powi(2))
     }
     pub fn go(&mut self, to: f32, t: f64, len: f64) {
         if self.to != to {
@@ -494,6 +530,8 @@ pub struct App {
     travel: Option<(Camera, Camera, f64)>,
     pub(crate) chrome: Ease,
     pub(crate) chrome_at: Option<f64>,
+    pub(crate) dock: Dock,
+    pub(crate) aid: Aid,
     pub(crate) focus_fade: Ease,
     pub(crate) faded: Option<usize>,
     pub(crate) hint: Option<(usize, usize)>,
@@ -581,6 +619,8 @@ impl App {
             travel: None,
             chrome: Ease::at(1.0),
             chrome_at: None,
+            dock: Dock::new(Tool::Pen),
+            aid: Aid::default(),
             focus_fade: Ease::at(0.0),
             faded: None,
             hint: None,
@@ -724,6 +764,8 @@ impl App {
         self.picked = None;
         self.chrome = Ease::at(1.0);
         self.chrome_at = None;
+        self.dock = Dock::new(self.tool);
+        self.aid = Aid::default();
         self.touches = Touches::default();
         self.hits.clear();
         self.ink_stale = true;
@@ -784,6 +826,7 @@ impl App {
         self.now = now;
         self.play();
         self.hold();
+        self.aid_frame();
         if self.save_at.is_some_and(|t| now >= t) {
             self.save();
         }
@@ -825,6 +868,12 @@ impl App {
             self.fling = (v[0].hypot(v[1]) > 12.0).then_some((v, now));
         }
         self.dirty = false;
+        let typing = matches!(&self.typing, Some(t) if matches!(t.field, Field::Words(..)));
+        self.dock.pick.go(place_of(self.tool) as f32, now, 0.34);
+        self.dock.up.go(typing as u8 as f32, now, 0.24);
+        if typing {
+            self.dock.tuck.go(0.0, now, 0.22);
+        }
         if self.menu != self.popped {
             if self.popped == Some(Menu::Colors) {
                 self.keep_color();
@@ -845,6 +894,7 @@ impl App {
         let t = self.now;
         let moving = self.dirty
             || self.chrome.moving(t)
+            || self.dock.moving(t)
             || self.drawn.moving(t)
             || self.enter.moving(t)
             || self.pop.moving(t)
@@ -853,6 +903,7 @@ impl App {
             || self.focus_fade.moving(t)
             || self.hint_open.moving(t)
             || (self.hint.is_some() && self.hint_open.to == 0.0)
+            || self.aid.moving()
             || self.travel.is_some()
             || self.fling.is_some()
             || self.solved.values().any(|s| t < s + 1.2)
@@ -871,6 +922,7 @@ impl App {
             still.filter(|s| *s > t && s.is_finite()),
             self.toast.as_ref().map(|t| t.1),
             self.save_at,
+            self.aid.wake(),
             // The clock on a recording ticks, and ink comes back as one plays.
             self.recording.map(|(_, s)| s + (t - s).floor() + 1.0),
             self.playing.map(|(_, s)| s + ((t - s) * 4.0).floor() / 4.0 + 0.25),
@@ -930,7 +982,7 @@ impl App {
     fn draw_press(&mut self) {
         let Some((_, h, x, y)) = self.pressed else { return };
         // Notes in the grid pop out instead.
-        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..) | Hit::Hue | Hit::Shade) || matches!(h, Hit::Card(_)) && self.shelf.view == View::Grid {
+        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..) | Hit::Hue | Hit::Shade | Hit::Weight) || matches!(h, Hit::Card(_)) && self.shelf.view == View::Grid {
             return;
         }
         if let Some((Area::Box(r), _)) = self.hits.iter().rev().find(|(a, _)| a.has(x, y)) {
@@ -943,6 +995,28 @@ impl App {
         self.hits.push((Area::Box(r), h));
     }
 
+    /// How many things can be tapped so far.
+    pub(crate) fn hits_now(&self) -> usize {
+        self.hits.len()
+    }
+
+    /// Takes back all but the first `keep`.
+    pub(crate) fn forget_hits(&mut self, keep: usize) {
+        self.hits.truncate(keep);
+    }
+
+    /// Somewhere to tap to get this, if it's on screen.
+    pub fn place(&self, h: Hit) -> Option<[f32; 2]> {
+        self.hits.iter().enumerate().find_map(|(k, (a, o))| match a {
+            Area::Box(r) if *o == h => {
+                let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                // Not if something else is on top.
+                self.hits[k + 1..].iter().all(|(a, _)| !a.has(x, y)).then_some([x, y])
+            }
+            _ => None,
+        })
+    }
+
     pub(crate) fn hit_hex(&mut self, p: [[f32; 2]; 6], h: Hit) {
         self.hits.push((Area::Hex(p), h));
     }
@@ -952,12 +1026,20 @@ impl App {
     pub fn pointer(&mut self, p: &Pointer) {
         self.now = self.now.max(p.time);
         let finger = p.kind == Kind::Finger;
+        if self.aid_pointer(p) {
+            return;
+        }
         match p.phase {
-            Phase::Down => self.down(p),
+            Phase::Down => {
+                self.down(p);
+                if self.live.as_ref().is_some_and(|l| l.0 == p.id) {
+                    self.dock.low = self.under_dock(p.x, p.y);
+                }
+            }
             Phase::Move => {
                 let far = |x: f32, y: f32, d: f32| (p.x - x).hypot(p.y - y) > d;
-                if let Some((_, h @ (Hit::Hue | Hit::Shade), ..)) = self.pressed.filter(|h| h.0 == p.id) {
-                    return self.mix_at(h, p.x, p.y);
+                if let Some((_, h @ (Hit::Hue | Hit::Shade | Hit::Weight), ..)) = self.pressed.filter(|h| h.0 == p.id) {
+                    return self.slide_on(h, p.x, p.y);
                 }
                 if self.pressed.is_some_and(|(id, _, x, y)| id == p.id && far(x, y, 18.0)) {
                     self.pressed = None;
@@ -967,6 +1049,7 @@ impl App {
                     self.held = None;
                 }
                 if self.live.as_ref().is_some_and(|l| l.0 == p.id) {
+                    self.dock.low |= self.under_dock(p.x, p.y);
                     self.extend(p);
                 } else if self.pressed.is_none_or(|h| h.0 != p.id) {
                     self.touch_move(p);
@@ -977,12 +1060,18 @@ impl App {
                 if let Some((_, h, ..)) = self.pressed.filter(|h| h.0 == p.id) {
                     self.pressed = None;
                     self.touches = Touches::default();
-                    if matches!(h, Hit::Hue | Hit::Shade) {
-                        return self.mixed();
+                    match h {
+                        Hit::Hue | Hit::Shade => return self.mixed(),
+                        Hit::Weight => return self.shelf_changed(),
+                        _ => {}
                     }
                     self.tap(h);
                 } else if self.live.as_ref().is_some_and(|l| l.0 == p.id) {
                     self.extend(p);
+                    // Don't come back over what's being written.
+                    if self.chrome.to == 0.0 {
+                        self.dock.tuck.go(self.dock.low as u8 as f32, self.now, 0.22);
+                    }
                     self.end();
                 } else {
                     self.touch_up(p);
@@ -990,6 +1079,7 @@ impl App {
             }
             Phase::Cancel => {
                 self.dirty = true;
+                self.drop_plot();
                 self.pressed = None;
                 self.held = None;
                 self.touches = Touches::default();
@@ -1014,8 +1104,8 @@ impl App {
         if let Some(h) = hit {
             self.menu_at = [p.x, p.y];
             self.pressed = Some((p.id, h, p.x, p.y));
-            if matches!(h, Hit::Hue | Hit::Shade) {
-                return self.mix_at(h, p.x, p.y);
+            if matches!(h, Hit::Hue | Hit::Shade | Hit::Weight) {
+                return self.slide_on(h, p.x, p.y);
             }
             if matches!(h, Hit::Card(_) | Hit::Section(Section::Folder(_)) | Hit::GoPage(_)) {
                 self.held = Some((p.id, p.x, p.y, self.now));
@@ -1036,6 +1126,9 @@ impl App {
         }
         if std::mem::take(&mut self.dropper) {
             return self.drop_at(p);
+        }
+        if self.aid_down(p) {
+            return;
         }
         // The tap that puts a text box down doesn't start another.
         if wrote && self.tool == Tool::Words {
@@ -1059,7 +1152,7 @@ impl App {
                 self.cancel();
                 self.chrome.go(1.0, self.now, 0.2);
             }
-            if self.touches.down.is_empty() {
+            if self.touches.down.is_empty() && !self.aid.lifting() {
                 self.held = Some((p.id, p.x, p.y, self.now));
             }
             self.touch_down(p);
@@ -1266,6 +1359,9 @@ impl App {
             Hit::UsePen(k) => {
                 if let Some(p) = self.shelf.prefs.pens.get(k as usize) {
                     (kit.nib, kit.color) = (p.nib, p.color);
+                    if !App::is_quick(p.color) {
+                        kit.extra = p.color;
+                    }
                     kit.sizes[p.nib as usize % 4] = p.size;
                     self.tool = Tool::Pen;
                 }
@@ -1302,6 +1398,7 @@ impl App {
         }
         let Screen::Note(i) = self.screen else { return };
         match h {
+            Hit::Untuck => self.dock.tuck.go(0.0, self.now, 0.22),
             Hit::Tool(t) => {
                 let again = self.tool == t;
                 self.tool = t;
@@ -1459,13 +1556,15 @@ impl App {
             Hit::Delete => self.delete_selected(),
             Hit::Paste => self.paste(self.paste_at, false),
             Hit::SelectAll => {
-                let page = page_at(self.paste_at[1]);
+                // The page that was held, or the one you're on.
+                let y = if menu == Some(Menu::Paste) { self.paste_at[1] } else { self.camera.to_world(0.0, self.h / 2.0)[1] };
+                let page = page_at(y);
                 let n = &self.notes[i];
                 let ids = (0..n.items.len()).filter(|&k| n.items[k].alive && page_at(n.items[k].middle()[1]) == page).collect();
                 self.tool = Tool::Lasso;
                 self.select(ids);
             }
-            _ => {}
+            _ => self.tap_aid(h),
         }
     }
 
@@ -1630,7 +1729,7 @@ impl App {
     pub(crate) fn color_now(&self) -> Rgba {
         let first = self.selection.as_ref().and_then(|s| s.ids.first()).and_then(|&i| self.note().map(|n| &n.items[i].body));
         match first {
-            Some(Body::Ink { color, .. } | Body::Words { color, .. }) => *color,
+            Some(Body::Ink { color, .. } | Body::Words { color, .. } | Body::Graph(Graph { color, .. })) => *color,
             _ => self.shelf.kit.color,
         }
     }
@@ -1640,6 +1739,9 @@ impl App {
             return self.recolor(c);
         }
         self.shelf.kit.color = c;
+        if !App::is_quick(c) {
+            self.shelf.kit.extra = c;
+        }
         // Picking a colour means wanting to write with it.
         if matches!(self.tool, Tool::Eraser | Tool::Lasso | Tool::Question) {
             self.tool = Tool::Pen;
@@ -1647,13 +1749,18 @@ impl App {
         self.style_words();
     }
 
-    /// Mixing: a touch on the hue bar or the shade box.
-    fn mix_at(&mut self, h: Hit, x: f32, y: f32) {
+    /// Mixing: a touch on the hue bar or the shade box. Or sliding along sizes.
+    fn slide_on(&mut self, h: Hit, x: f32, y: f32) {
         let Some(r) = self.hits.iter().rev().find_map(|(a, o)| match a {
             Area::Box(r) if *o == h => Some(*r),
             _ => None,
         }) else { return };
         let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
+        if h == Hit::Weight {
+            // The knob stops short of the ends.
+            let u = ((x - r.x - 16.0) / (r.w - 32.0)).clamp(0.0, 1.0);
+            return self.weigh_to(u);
+        }
         if h == Hit::Hue {
             self.hsv[0] = u;
         } else {
@@ -1686,9 +1793,9 @@ impl App {
     /// Takes the colour of whatever is under the pen.
     fn drop_at(&mut self, p: &Pointer) {
         let [x, y] = self.camera.to_world(p.x, p.y);
-        let color = |i: &Item| match i.body {
-            Body::Ink { color, .. } | Body::Words { color, .. } => Some(color),
-            Body::Picture(_) => None,
+        let color = |i: &Item| match &i.body {
+            Body::Ink { color, .. } | Body::Words { color, .. } | Body::Graph(Graph { color, .. }) => Some(*color),
+            _ => None,
         };
         match self.note().and_then(|n| n.live_items().filter(|i| i.touches(x, y, 8.0)).filter_map(color).last()) {
             Some(c) => {
@@ -1745,7 +1852,7 @@ impl App {
                 t.text.pop();
             }
             '\u{1b}' => return self.stop_typing(false),
-            '\n' | '\r' if !matches!(t.field, Field::Words(..)) => return self.stop_typing(true),
+            '\n' | '\r' if self.aid.equation || !matches!(t.field, Field::Words(..)) => return self.stop_typing(true),
             '\r' => t.text.push('\n'),
             c if c == '\n' || !c.is_control() => t.text.push(c),
             _ => {}
@@ -1804,7 +1911,13 @@ impl App {
                 self.shelf.folders.push(Folder { id, name: text, color, parent });
             }
             Field::Search if !keep => self.search.clear(),
-            Field::Words(k, was) => self.finish_words(k, was, text.is_empty()),
+            Field::Words(k, was) => {
+                let equation = std::mem::take(&mut self.aid.equation);
+                self.finish_words(k, was, text.is_empty() || equation && text == "y =");
+                if equation && keep {
+                    self.graph_it(k);
+                }
+            }
             _ => {}
         }
     }
@@ -1816,6 +1929,7 @@ impl App {
         let mut order = (0..self.notes[i].pages.len()).map(Some).collect();
         change(&mut order);
         self.notes[i].arrange(&order);
+        self.aid = Aid::default();
         self.selection = None;
         self.ink_changed();
     }
@@ -1864,6 +1978,8 @@ impl App {
         let n = &mut self.notes[i];
         let blank = n.live_items().next().is_none() && n.alive().next().is_none() && n.pages.iter().all(|p| p.back.is_none());
         let order: Vec<Option<usize>> = (0..n.pages.len()).map(Some).chain(vec![None; count as usize]).collect();
+        self.aid = Aid::default();
+        let n = &mut self.notes[i];
         n.arrange(&order[if blank { n.pages.len() } else { 0 }..]);
         let from = n.pages.len() - count as usize;
         for k in 0..count {
@@ -2000,6 +2116,7 @@ impl App {
 
     pub fn undo(&mut self) {
         self.selection = None;
+        self.aid.forget();
         if self.note_mut().is_some_and(|n| n.undo()) {
             self.ink_changed();
         }
@@ -2007,6 +2124,7 @@ impl App {
 
     pub fn redo(&mut self) {
         self.selection = None;
+        self.aid.forget();
         if self.note_mut().is_some_and(|n| n.redo()) {
             self.ink_changed();
         }
@@ -2095,12 +2213,16 @@ impl App {
         } else {
             self.camera.x += dx;
             self.camera.y += dy;
+            self.dock.tuck.go(0.0, self.now, 0.22);
             self.clamp();
         }
     }
 
     pub fn zoom(&mut self, x: f32, y: f32, by: f32) {
         if self.note().is_none() || self.shelf.prefs.still {
+            return;
+        }
+        if self.zoom_plot_at(x, y, by) {
             return;
         }
         self.stop_moving();
@@ -2119,6 +2241,21 @@ impl App {
         if self.focus.take().is_some() {
             self.focus_fade.go(0.0, self.now, 0.2);
         }
+    }
+
+    /// A finger that came down to put something away, and won't tap anything.
+    pub(crate) fn tap_taken(&mut self, p: &Pointer) {
+        self.touch_down(p);
+        self.touches.tapped = true;
+    }
+
+    pub(crate) fn forget_touches(&mut self) {
+        (self.pressed, self.held, self.touches) = (None, None, Touches::default());
+    }
+
+    /// Moves the page up or down, taking a moment over it.
+    pub(crate) fn glide(&mut self, dy: f32) {
+        self.travel = Some((self.camera, Camera { y: self.camera.y + dy, ..self.camera }, self.now));
     }
 
     fn touch_down(&mut self, p: &Pointer) {
@@ -2186,6 +2323,9 @@ impl App {
                 if self.typing.is_none() && self.tick_at(x, y) {
                     return;
                 }
+                if self.tool != Tool::Lasso && self.open_plot_at(x, y) {
+                    return;
+                }
                 match self.tool {
                     Tool::Words => self.words_at(x, y),
                     Tool::Lasso => self.lasso(&[[x, y]]),
@@ -2215,7 +2355,7 @@ impl App {
             self.camera.x.clamp(self.w - wide - MARGIN, MARGIN)
         };
         let top = self.head() + MARGIN;
-        self.camera.y = self.camera.y.clamp((self.h - 130.0 - low * z).min(top), top);
+        self.camera.y = self.camera.y.clamp((self.h - self.foot() - 42.0 - low * z).min(top), top);
     }
 
     pub(crate) fn go_page(&mut self, p: usize) {
@@ -2234,13 +2374,13 @@ impl App {
         let to = match q.or(was) {
             Some(k) if q.is_some() => {
                 let f = n.questions[k].frame;
-                let head = self.head();
-                // The stepper sits below it.
-                let (w, h) = (self.w - 112.0, self.h - head - 132.0);
+                // The stepper and the tools sit below it.
+                let (head, foot) = (self.head(), self.foot() + 76.0);
+                let (w, h) = (self.w - 112.0, self.h - head - foot - 32.0);
                 let zoom = (w / f.w).min(h / f.h).min(self.fit() * 2.2);
                 Camera {
                     x: (self.w - f.w * zoom) / 2.0 - f.x * zoom,
-                    y: head + (self.h - head - 76.0 - f.h * zoom) / 2.0 - f.y * zoom,
+                    y: head + (self.h - head - foot - f.h * zoom) / 2.0 - f.y * zoom,
                     zoom,
                 }
             }

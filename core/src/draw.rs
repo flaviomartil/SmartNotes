@@ -1,5 +1,5 @@
 //! What the GPU draws: one flat list of shapes, plus the glyph atlas.
-use crate::theme::{alpha, dim, Rgba, CARD, INK, LIME, TEXT};
+use crate::theme::{alpha, dim, Rgba, CARD, INK, PICK, TEXT};
 use crate::model::Id;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ impl Layer {
     }
     /// Marks something as chosen.
     pub fn chosen(&mut self, r: Rect, radius: f32) {
-        self.round(r, radius, EDGE, LIME, INK);
+        self.round(r, radius, EDGE, PICK, PICK);
     }
     /// A block behind `r`, peeking out below and to the right.
     pub fn block(&mut self, r: Rect, radius: f32) {
@@ -132,7 +132,7 @@ impl Layer {
         self.push(7, a, [radius, 0.0, 0.0, 0.0], behind, behind);
         if popped {
             let k = radius * 0.3;
-            self.fill(rect(r.right() - k, r.bottom() - k, k, k), LIME);
+            self.fill(rect(r.right() - k, r.bottom() - k, k, k), PICK);
         }
         self.round(r, radius, EDGE, alpha(edge, 0.0), edge);
     }

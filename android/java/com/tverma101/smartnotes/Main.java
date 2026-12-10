@@ -40,7 +40,7 @@ public final class Main extends Activity {
     private static volatile Main top;
     private static boolean listening;
     /** BASE in theme.rs, light and dimmed. */
-    private static final int BASE = 0xfff4f6f3, DARK_BASE = 0xff141815;
+    private static final int BASE = 0xfff6f6f5, DARK_BASE = 0xff171717;
 
     private Pad pad;
     private FrameLayout frame;
