@@ -113,6 +113,171 @@ impl Expr {
     }
 }
 
+/// A one-variable polynomial in canonical form: coefficients from the constant
+/// term up, with trailing zero terms removed. Zero is the empty vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Polynomial {
+    coeffs: Vec<Rational>,
+}
+
+/// Why an expression could not be put into polynomial form. Every case is a
+/// refusal, never a guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanonError {
+    DivisorHasVariable,
+    ZeroDivisor,
+    NegativePower,
+    PowerTooLarge,
+    DegreeTooLarge,
+    Overflow,
+}
+
+const MAX_DEGREE: usize = 16;
+const MAX_POWER: u32 = 64;
+
+impl Polynomial {
+    pub fn from_expr(e: &Expr) -> Result<Self, CanonError> {
+        match e {
+            Expr::Number(v) => Ok(Self::constant(*v)),
+            Expr::X => Ok(Polynomial { coeffs: vec![Rational::ZERO, Rational::ONE] }),
+            Expr::Neg(v) => Self::from_expr(v)?.neg(),
+            Expr::Add(a, b) => Self::from_expr(a)?.add(&Self::from_expr(b)?),
+            Expr::Sub(a, b) => Self::from_expr(a)?.sub(&Self::from_expr(b)?),
+            Expr::Mul(a, b) => Self::from_expr(a)?.mul(&Self::from_expr(b)?),
+            Expr::Div(a, b) => {
+                let den = Self::from_expr(b)?;
+                if den.is_zero() {
+                    return Err(CanonError::ZeroDivisor);
+                }
+                if den.degree().unwrap_or(0) > 0 {
+                    return Err(CanonError::DivisorHasVariable);
+                }
+                Self::from_expr(a)?.divide(den.coeff(0))
+            }
+            Expr::Pow(base, by) => {
+                let base = Self::from_expr(base)?;
+                if *by == 0 {
+                    return Ok(Self::constant(Rational::ONE));
+                }
+                if base.is_zero() {
+                    return if *by < 0 { Err(CanonError::ZeroDivisor) } else { Ok(Self::constant(Rational::ZERO)) };
+                }
+                if base.degree() == Some(0) {
+                    return base.coeff(0).pow(*by).map(Self::constant).ok_or(CanonError::Overflow);
+                }
+                if *by < 0 {
+                    return Err(CanonError::NegativePower);
+                }
+                let by = u32::try_from(*by).map_err(|_| CanonError::PowerTooLarge)?;
+                if by > MAX_POWER {
+                    return Err(CanonError::PowerTooLarge);
+                }
+                if by as usize * base.degree().unwrap_or(0) > MAX_DEGREE {
+                    return Err(CanonError::DegreeTooLarge);
+                }
+                base.pow(by)
+            }
+        }
+    }
+
+    /// The coefficient of `power`, or zero beyond the degree.
+    pub fn coeff(&self, power: usize) -> Rational {
+        self.coeffs.get(power).copied().unwrap_or(Rational::ZERO)
+    }
+
+    /// The highest power with a nonzero coefficient, or None for zero.
+    pub fn degree(&self) -> Option<usize> {
+        self.coeffs.len().checked_sub(1)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.coeffs.is_empty()
+    }
+
+    fn constant(v: Rational) -> Self {
+        Polynomial { coeffs: if v.is_zero() { Vec::new() } else { vec![v] } }
+    }
+
+    fn trimmed(mut coeffs: Vec<Rational>) -> Self {
+        while coeffs.last().is_some_and(|c| c.is_zero()) {
+            coeffs.pop();
+        }
+        Polynomial { coeffs }
+    }
+
+    fn add(&self, o: &Self) -> Result<Self, CanonError> {
+        let len = self.coeffs.len().max(o.coeffs.len());
+        let mut coeffs = Vec::with_capacity(len);
+        for i in 0..len {
+            coeffs.push(self.coeff(i).plus(o.coeff(i)).ok_or(CanonError::Overflow)?);
+        }
+        Ok(Self::trimmed(coeffs))
+    }
+
+    fn sub(&self, o: &Self) -> Result<Self, CanonError> {
+        self.add(&o.neg()?)
+    }
+
+    fn neg(&self) -> Result<Self, CanonError> {
+        let mut coeffs = Vec::with_capacity(self.coeffs.len());
+        for c in &self.coeffs {
+            coeffs.push(c.negated().ok_or(CanonError::Overflow)?);
+        }
+        Ok(Polynomial { coeffs })
+    }
+
+    fn mul(&self, o: &Self) -> Result<Self, CanonError> {
+        if self.is_zero() || o.is_zero() {
+            return Ok(Self::constant(Rational::ZERO));
+        }
+        let degree = self.degree().unwrap_or(0) + o.degree().unwrap_or(0);
+        if degree > MAX_DEGREE {
+            return Err(CanonError::DegreeTooLarge);
+        }
+        let mut coeffs = vec![Rational::ZERO; degree + 1];
+        for (i, a) in self.coeffs.iter().enumerate() {
+            for (j, b) in o.coeffs.iter().enumerate() {
+                let term = a.times(*b).ok_or(CanonError::Overflow)?;
+                coeffs[i + j] = coeffs[i + j].plus(term).ok_or(CanonError::Overflow)?;
+            }
+        }
+        Ok(Self::trimmed(coeffs))
+    }
+
+    fn divide(&self, by: Rational) -> Result<Self, CanonError> {
+        if by.is_zero() {
+            return Err(CanonError::ZeroDivisor);
+        }
+        let mut coeffs = Vec::with_capacity(self.coeffs.len());
+        for c in &self.coeffs {
+            coeffs.push(c.over(by).ok_or(CanonError::Overflow)?);
+        }
+        Ok(Self::trimmed(coeffs))
+    }
+
+    fn pow(&self, by: u32) -> Result<Self, CanonError> {
+        let mut n = by;
+        let mut base = self.clone();
+        let mut out = Self::constant(Rational::ONE);
+        while n > 0 {
+            if n & 1 == 1 {
+                out = out.mul(&base)?;
+            }
+            n >>= 1;
+            if n > 0 {
+                base = base.mul(&base)?;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Whether two expressions are the same polynomial. Unsupported input returns
+/// an error; callers must keep it grey rather than treating it as unequal.
+pub fn equivalent(a: &Expr, b: &Expr) -> Result<bool, CanonError> {
+    Ok(Polynomial::from_expr(a)? == Polynomial::from_expr(b)?)
+}
+
 /// Why an expression was not accepted. Every case is a refusal, never a guess.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -338,13 +503,16 @@ impl Parser {
         if !any {
             return Err(if self.peek().is_none() { ParseError::UnexpectedEnd } else { ParseError::NonIntegerPower });
         }
+        // Only a character touching the exponent makes it non-integer. A
+        // space can start implicit multiplication, as in `2^3 x`.
+        let next = self.peek();
         self.space();
         if paren {
             if self.peek() != Some(')') {
                 return Err(ParseError::NonIntegerPower);
             }
             self.at += 1;
-        } else if self.peek().is_some_and(|c| c == '.' || c == '(' || c == '^' || c.is_alphabetic()) {
+        } else if next.is_some_and(|c| c == '.' || c == '(' || c == '^' || c.is_alphabetic()) {
             return Err(ParseError::NonIntegerPower);
         }
         i32::try_from(sign * n).map_err(|_| ParseError::PowerTooLarge)
@@ -463,6 +631,7 @@ mod tests {
         assert_eq!(parse("x^0.5"), Err(ParseError::NonIntegerPower));
         assert_eq!(parse("x^(1/2)"), Err(ParseError::NonIntegerPower));
         assert_eq!(parse("x^y"), Err(ParseError::NonIntegerPower));
+        assert_eq!(parse("x^2x"), Err(ParseError::NonIntegerPower));
     }
 
     #[test]
@@ -499,5 +668,55 @@ mod tests {
     fn whitespace_and_operator_spellings() {
         assert_eq!(value(" 2 × ( 3 − 1 ) ÷ 2 "), Rational::from_int(2));
         assert_eq!(parse("x² − 9"), Ok(sub(pow(x(), 2), n(9, 1))));
+    }
+
+    fn poly(s: &str) -> Polynomial {
+        Polynomial::from_expr(&parse(s).unwrap()).unwrap()
+    }
+    fn same(a: &str, b: &str) -> bool {
+        equivalent(&parse(a).unwrap(), &parse(b).unwrap()).unwrap()
+    }
+    fn canonical(s: &str) -> Result<Polynomial, CanonError> {
+        Polynomial::from_expr(&parse(s).unwrap())
+    }
+
+    #[test]
+    fn expands_and_collects_like_terms() {
+        let p = poly("2(x+3)");
+        assert_eq!(p.coeff(0), Rational::from_int(6));
+        assert_eq!(p.coeff(1), Rational::from_int(2));
+        assert_eq!(p.degree(), Some(1));
+        assert_eq!(p, poly("2x + 6"));
+        assert_eq!(p, poly("6 + 2x"));
+        assert_eq!(p, poly(" 2 · ( x + 3 ) "));
+        assert!(same("(x+2)(x-2)", "x^2 - 4"));
+        assert!(same("x² − 9", "(x-3)(x+3)"));
+        assert!(same("3x + 2x", "5x"));
+        assert!(same("x/2 + 1/2", "(x+1)/2"));
+        assert!(same("x/(2+3)", "x/5"));
+        assert!(same("(2+3)x", "5x"));
+        assert!(same("2^3 x", "8x"));
+        assert!(same("x^0", "1"));
+    }
+
+    #[test]
+    fn different_polynomials_are_not_equal() {
+        assert!(!same("2x+3", "2x+4"));
+        assert!(!same("x^2", "x"));
+        assert!(!same("(x+1)^2", "x^2+1"));
+        assert!(!same("x/2", "x"));
+    }
+
+    #[test]
+    fn unsupported_polynomials_fail_closed() {
+        assert_eq!(canonical("1/x"), Err(CanonError::DivisorHasVariable));
+        assert_eq!(canonical("(x+1)/(x-1)"), Err(CanonError::DivisorHasVariable));
+        assert_eq!(canonical("x/(x-x)"), Err(CanonError::ZeroDivisor));
+        assert_eq!(canonical("x^-1"), Err(CanonError::NegativePower));
+        assert_eq!(canonical("x^17"), Err(CanonError::DegreeTooLarge));
+        assert_eq!(canonical("x^65"), Err(CanonError::PowerTooLarge));
+        assert_eq!(canonical("2^200"), Err(CanonError::Overflow));
+        assert_eq!(canonical("0^-1"), Err(CanonError::ZeroDivisor));
+        assert_eq!(equivalent(&parse("1/x").unwrap(), &parse("x^-1").unwrap()), Err(CanonError::DivisorHasVariable));
     }
 }
