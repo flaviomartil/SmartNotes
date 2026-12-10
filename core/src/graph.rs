@@ -23,6 +23,7 @@ const LIFT: f64 = 0.8;
 const SIZE: [f32; 2] = [420.0, 340.0];
 
 type P = [f32; 2];
+type Morph = (f64, Vec<(usize, Vec<Point>)>);
 
 /// An equation being carried to a graph.
 struct Carry {
@@ -38,7 +39,7 @@ pub(crate) struct Aid {
     fresh: Vec<usize>,
     tidy_at: Option<f64>,
     /// Strokes being tidied, as they were. New ones weren't anything.
-    morph: Option<(f64, Vec<(usize, Vec<Point>)>)>,
+    morph: Option<Morph>,
     /// Until when to offer to undo it.
     offer: Option<f64>,
     /// The graph that's open, and where along it is being read.

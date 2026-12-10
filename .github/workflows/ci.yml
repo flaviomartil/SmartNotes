@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Tests, lint and snapshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy
+
+      # The snapshot renderer needs a Vulkan device. Hosted runners have no
+      # GPU, so Mesa's lavapipe software driver stands in for one.
+      - name: Install software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Render screens
+        run: cargo run --release -p smartnotes -- "$RUNNER_TEMP/smartnotes-out"
+
+      - name: Check screens were written
+        run: |
+          test -s "$RUNNER_TEMP/smartnotes-out/library.png"
+          test -s "$RUNNER_TEMP/smartnotes-out/equations.png"
+          ls -lh "$RUNNER_TEMP/smartnotes-out"
