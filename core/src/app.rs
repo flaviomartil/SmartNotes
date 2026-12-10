@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub const RAIL: f32 = 72.0;
 pub const HEAD: f32 = 64.0;
 pub const HINT: f32 = 92.0;
 pub const PANEL: f32 = 220.0;
-const MARGIN: f32 = 24.0;
+const MARGIN: f32 = 16.0;
+/// Windows at least this wide keep the drawer beside the notes.
+const ROOMY: f32 = 900.0;
 pub(crate) const CHROME_BACK: f64 = 1.1;
 const HOLD: f64 = 0.5;
 
@@ -129,11 +130,13 @@ pub enum Menu {
     Folder(usize),
     Page(usize),
     Sort,
+    Bin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     // Library
+    Drawer,
     Section(Section),
     NewFolder,
     RenameFolder(usize),
@@ -343,6 +346,11 @@ pub struct App {
     /// Drained by the shell after every frame.
     pub asks: Vec<Ask>,
     pub scene: Scene,
+    /// The library's drawer, and how far out it is.
+    pub(crate) drawer: bool,
+    pub(crate) drawn: Ease,
+    /// How far the screen has come into view.
+    enter: Ease,
     pub(crate) picked: Option<Vec<usize>>,
     pub(crate) menu: Option<Menu>,
     /// Where menus open: the last tap.
@@ -408,6 +416,9 @@ impl App {
             can: Can::default(),
             asks: Vec::new(),
             scene,
+            drawer: w >= ROOMY,
+            drawn: Ease::at((w >= ROOMY) as u8 as f32),
+            enter: Ease::at(1.0),
             picked: None,
             menu: None,
             menu_at: [0.0; 2],
@@ -470,6 +481,10 @@ impl App {
     }
 
     pub fn resize(&mut self, w: f32, h: f32, density: f32) {
+        if (w >= ROOMY) != (self.w >= ROOMY) {
+            self.drawer = w >= ROOMY;
+            self.drawn = Ease::at(self.drawer as u8 as f32);
+        }
         (self.w, self.h, self.scene.density) = (w, h, density);
         self.travel = None;
         self.minis.clear();
@@ -494,6 +509,9 @@ impl App {
 
     pub fn open(&mut self, i: usize) {
         self.leave();
+        if self.screen == Screen::Library {
+            self.fade_in();
+        }
         self.screen = Screen::Note(i);
         let n = &self.notes[i];
         self.solved = n.alive().filter(|&q| n.solved(q)).map(|q| (q, -10.0)).collect();
@@ -502,8 +520,14 @@ impl App {
 
     pub fn go_home(&mut self) {
         self.leave();
+        self.fade_in();
         self.screen = Screen::Library;
         self.save();
+    }
+
+    fn fade_in(&mut self) {
+        self.enter = Ease::at(0.0);
+        self.enter.go(1.0, self.now, 0.22);
     }
 
     fn leave(&mut self) {
@@ -628,6 +652,8 @@ impl App {
         let t = self.now;
         let moving = self.dirty
             || self.chrome.moving(t)
+            || self.drawn.moving(t)
+            || self.enter.moving(t)
             || self.focus_fade.moving(t)
             || self.hint_open.moving(t)
             || (self.hint.is_some() && self.hint_open.to == 0.0)
@@ -670,6 +696,23 @@ impl App {
         self.draw_menu();
         self.draw_dialog();
         self.draw_toast();
+        self.draw_press();
+        if self.enter.moving(self.now) {
+            let c = alpha(BASE, 1.0 - self.enter.now(self.now));
+            self.scene.ui.fill(rect(0.0, 0.0, self.w, self.h), c);
+        }
+    }
+
+    /// Shades whatever is under the finger.
+    fn draw_press(&mut self) {
+        let Some((_, h, x, y)) = self.pressed else { return };
+        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..)) {
+            return;
+        }
+        if let Some((Area::Box(r), _)) = self.hits.iter().rev().find(|(a, _)| a.has(x, y)) {
+            let c = alpha(INK, 0.08);
+            self.scene.ui.round(*r, (r.w.min(r.h) / 2.0).min(16.0), 0.0, c, c);
+        }
     }
 
     pub(crate) fn hit(&mut self, r: Rect, h: Hit) {
@@ -691,6 +734,7 @@ impl App {
                 let far = |x: f32, y: f32, d: f32| (p.x - x).hypot(p.y - y) > d;
                 if self.pressed.is_some_and(|(id, _, x, y)| id == p.id && far(x, y, 18.0)) {
                     self.pressed = None;
+                    self.dirty = true;
                 }
                 if self.held.is_some_and(|(id, x, y, _)| id == p.id && far(x, y, 10.0)) {
                     self.held = None;
@@ -715,6 +759,7 @@ impl App {
                 }
             }
             Phase::Cancel => {
+                self.dirty = true;
                 self.pressed = None;
                 self.held = None;
                 self.touches = Touches::default();
@@ -825,7 +870,11 @@ impl App {
 
     fn tap_library(&mut self, h: Hit) {
         match h {
+            Hit::Drawer => self.slide_drawer(!self.drawer),
             Hit::Section(s) => {
+                if self.w < ROOMY {
+                    self.slide_drawer(false);
+                }
                 (self.section, self.scroll_y, self.picked) = (s, 0.0, None);
             }
             Hit::NewFolder => self.type_into(Field::NewFolder, String::new()),
@@ -1120,6 +1169,16 @@ impl App {
 
     // ---- library ----
 
+    fn slide_drawer(&mut self, out: bool) {
+        self.drawer = out;
+        self.drawn.go(out as u8 as f32, self.now, 0.24);
+    }
+
+    /// The drawer covers the notes instead of sitting beside them.
+    pub(crate) fn drawer_over(&self) -> bool {
+        self.w < ROOMY
+    }
+
     pub fn new_note(&mut self) {
         let id = self.new_id();
         let mut n = 1;
@@ -1263,7 +1322,7 @@ impl App {
     /// A picture the person chose is now in the notes folder.
     pub fn picture_ready(&mut self, id: Id) {
         let Some((w, h)) = self.store.as_deref().and_then(|d| store::picture_size(d, id)) else { return };
-        let [cx, cy] = self.camera.to_world(RAIL + (self.w - RAIL) / 2.0, self.h / 2.0);
+        let [cx, cy] = self.camera.to_world(self.w / 2.0, self.h / 2.0);
         let k = (520.0 / w as f32).min(520.0 / h as f32);
         let (w, h) = (w as f32 * k, h as f32 * k);
         let r = rect((cx - w / 2.0).clamp(0.0, PAGE_W - w), (cy - h / 2.0).max(20.0), w, h);
@@ -1365,6 +1424,8 @@ impl App {
             self.look_at(None);
         } else if self.note().is_some() {
             self.go_home();
+        } else if self.drawer && self.drawer_over() {
+            self.slide_drawer(false);
         } else if self.section != Section::All {
             self.section = Section::All;
         } else {
@@ -1523,36 +1584,30 @@ impl App {
         }
     }
 
-    fn side(&self) -> f32 {
-        if self.reading { 0.0 } else { RAIL }
-    }
-
     fn fit(&self) -> f32 {
-        ((self.w - RAIL - 2.0 * MARGIN) / PAGE_W).max(0.1)
+        ((self.w - 2.0 * MARGIN) / PAGE_W).max(0.1)
     }
 
     fn rest(&self) -> Camera {
-        Camera { x: RAIL + MARGIN, y: HEAD + MARGIN, zoom: self.fit() }
+        Camera { x: MARGIN, y: self.head() + MARGIN, zoom: self.fit() }
     }
 
     fn clamp(&mut self) {
         let low = self.note().map_or(0.0, |n| n.bottom());
         let z = self.camera.zoom;
         let wide = PAGE_W * z;
-        let left = self.side();
-        let room = self.w - left;
-        self.camera.x = if wide + 2.0 * MARGIN <= room + 1.0 {
-            left + (room - wide) / 2.0
+        self.camera.x = if wide + 2.0 * MARGIN <= self.w + 1.0 {
+            (self.w - wide) / 2.0
         } else {
-            self.camera.x.clamp(self.w - wide - MARGIN, left + MARGIN)
+            self.camera.x.clamp(self.w - wide - MARGIN, MARGIN)
         };
-        let top = HEAD + MARGIN;
+        let top = self.head() + MARGIN;
         self.camera.y = self.camera.y.clamp((self.h - 130.0 - low * z).min(top), top);
     }
 
     pub(crate) fn go_page(&mut self, p: usize) {
         let z = self.fit();
-        let to = Camera { y: HEAD + MARGIN - p as f32 * STRIDE * z, ..self.rest() };
+        let to = Camera { y: self.head() + MARGIN - p as f32 * STRIDE * z, ..self.rest() };
         self.focus = None;
         self.focus_fade.go(0.0, self.now, 0.2);
         self.travel = Some((self.camera, to, self.now));
@@ -1566,11 +1621,12 @@ impl App {
         let to = match q.or(was) {
             Some(k) if q.is_some() => {
                 let f = n.questions[k].frame;
-                let (w, h) = (self.w - RAIL - 112.0, self.h - HEAD - 96.0);
+                let head = self.head();
+                let (w, h) = (self.w - 112.0, self.h - head - 96.0);
                 let zoom = (w / f.w).min(h / f.h).min(self.fit() * 2.2);
                 Camera {
-                    x: RAIL + (self.w - RAIL - f.w * zoom) / 2.0 - f.x * zoom,
-                    y: HEAD + (self.h - HEAD - f.h * zoom) / 2.0 - f.y * zoom,
+                    x: (self.w - f.w * zoom) / 2.0 - f.x * zoom,
+                    y: head + (self.h - head - f.h * zoom) / 2.0 - f.y * zoom,
                     zoom,
                 }
             }

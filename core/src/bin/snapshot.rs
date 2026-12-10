@@ -137,8 +137,6 @@ fn film(out: &Path) {
         },
     );
     f.wait(1.2);
-    f.tap(Hit::Look(View::Blocks), 1.5);
-    f.tap(Hit::Look(View::Grid), 0.6);
     f.tap(Hit::New, 0.8);
     f.write("water cycle", 150.0, 180.0, 62.0);
     f.app.tap(Hit::Tool(Tool::Marker));
@@ -166,6 +164,7 @@ fn film(out: &Path) {
     f.wait(0.7);
     f.stroke(&[[900.0, 230.0], [890.0, 300.0]], 300.0);
     f.wait(0.4);
+    f.app.menu_at = [800.0, 150.0];
     f.tap(Hit::Menu(Menu::Recolor), 0.7);
     f.tap(Hit::Color(7), 0.7);
     f.app.tool = Tool::Words;
@@ -217,7 +216,9 @@ fn main() {
     let out = args.next().unwrap_or_else(|| "target/snapshots".into());
     let only: Vec<String> = args.collect();
     std::fs::create_dir_all(&out).unwrap();
-    let (w, h, d) = (1280.0, 800.0, 2.0);
+    // SIZE=400x800 for other screens.
+    let size = std::env::var("SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+    let ((w, h), d) = (size.unwrap_or((1280.0f32, 800.0f32)), 2.0);
     if only.iter().any(|o| o == "film") {
         return film(Path::new(&out));
     }

@@ -1,5 +1,5 @@
 //! What the GPU draws: one flat list of shapes, plus the glyph atlas.
-use crate::theme::Rgba;
+use crate::theme::{alpha, Rgba, LINE};
 use crate::model::Id;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,21 @@ impl Layer {
     }
     pub fn frame(&mut self, r: Rect, border: f32, c: Rgba, edge: Rgba) {
         self.round(r, 0.0, border, c, edge);
+    }
+    /// A soft shadow under a rounded box.
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, c: Rgba) {
+        self.push(6, [r.x, r.y, r.w, r.h], [radius, blur, 0.0, 0.0], c, c);
+    }
+    /// A raised surface.
+    pub fn raised(&mut self, r: Rect, radius: f32, c: Rgba) {
+        self.shadow(rect(r.x, r.y + 5.0, r.w, r.h), radius, 22.0, [16, 22, 30, 46]);
+        self.round(r, radius, 1.0, c, LINE);
+    }
+    /// Cuts the corners off whatever is drawn in `r`, showing `behind`.
+    pub fn crop(&mut self, r: Rect, radius: f32, behind: Rgba, edge: Rgba) {
+        let g = radius * 0.5;
+        self.round(r.grow(g), radius + g, g, alpha(behind, 0.0), behind);
+        self.round(r, radius, 1.0, alpha(edge, 0.0), edge);
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
         self.push(1, [x0, y0, x1, y1], [w / 2.0, w / 2.0, 0.0, 0.0], c, c);

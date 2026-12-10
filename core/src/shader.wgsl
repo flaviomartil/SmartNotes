@@ -39,6 +39,9 @@ struct Out {
     let q = v.a.xy; let u = v.a.zw; let w = v.b.xy;
     lo = q + min(min(u, w), min(u + w, vec2f(0.0))) - pad;
     hi = q + max(max(u, w), max(u + w, vec2f(0.0))) + pad;
+  } else if (v.kind == 6u) {
+    lo = lo - v.b.y;
+    hi = hi + v.b.y;
   }
   var o: Out;
   o.p = mix(lo, hi, c);
@@ -64,10 +67,14 @@ fn noise(p: vec2f) -> f32 {
 fn shade(v: Out) -> vec4f {
   var d = 0.0;
   var border = 0.0;
-  if (v.kind == 0u) {
+  if (v.kind == 0u || v.kind == 6u) {
     let h = v.a.zw * 0.5;
     let q = abs(v.p - v.a.xy - h) - (h - v.b.x);
     d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - v.b.x;
+    if (v.kind == 6u) {
+      let k = smoothstep(v.b.y, -v.b.y, d);
+      return vec4f(v.fill.rgb, 1.0) * v.fill.a * k;
+    }
     border = v.b.y;
   } else if (v.kind == 1u || v.kind == 5u) {
     let ab = v.a.zw - v.a.xy;

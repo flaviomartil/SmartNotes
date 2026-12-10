@@ -1,6 +1,6 @@
 # SmartNotes
 
-A fast handwritten notes app for Android tablets, with its own look.
+A fast handwritten notes app for Android tablets.
 
 ![Browsing notes, then writing, drawing, moving and typing on a new page](docs/media/demo.gif)
 
@@ -39,6 +39,7 @@ The tools slide away while you write and come back when you stop.
 | Undo, redo | Two-finger tap, three-finger tap |
 | Erase quickly | Hold the pen's button |
 | Straighten a line | Hold the pen still at the end of it |
+| A note's menu | Hold the note |
 | Paste | Hold a finger on the page |
 | A tool's settings | Tap the tool again |
 

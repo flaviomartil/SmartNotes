@@ -142,12 +142,12 @@ fn tools_leave_while_writing_and_come_back() {
     let mut d = Desk::new();
     d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
     d.wait(0.4);
-    // The rail is gone, so nothing under the pen can be pressed by accident.
-    d.send(1, Kind::Pen, Phase::Move, 30.0, 100.0);
-    d.send(1, Kind::Pen, Phase::Up, 30.0, 100.0);
+    // The bar is gone, so nothing under the pen can be pressed by accident.
+    d.send(1, Kind::Pen, Phase::Move, 488.0, 32.0);
+    d.send(1, Kind::Pen, Phase::Up, 488.0, 32.0);
     assert_eq!(d.ink(), 1);
     d.wait(2.0);
-    d.tap(36.0, 64.0 + 68.0 * 2.5);
+    d.tap(488.0, 32.0);
     assert_eq!(d.app.tool, Tool::Eraser);
 }
 
@@ -434,6 +434,17 @@ fn holding_a_note_opens_its_menu_and_dragging_scrolls() {
     d.wait(1.0);
     d.tap(400.0, 250.0);
     assert!(open(&d));
+}
+
+#[test]
+fn on_a_small_screen_the_drawer_covers_the_notes_until_tapped_away() {
+    let mut d = Desk::of(App::new(700.0, 1100.0, 2.0), |_| {});
+    d.tap(36.0, 32.0);
+    // This card is under the dimmed part, so tapping it only shuts the drawer.
+    d.tap(500.0, 250.0);
+    assert_eq!(d.app.screen, Screen::Library);
+    d.tap(500.0, 250.0);
+    assert_ne!(d.app.screen, Screen::Library);
 }
 
 // ---- keeping things ----

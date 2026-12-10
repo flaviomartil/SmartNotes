@@ -3,6 +3,7 @@ package com.tverma101.smartnotes;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
 import android.system.ErrnoException;
@@ -10,12 +11,15 @@ import android.system.Os;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager.LayoutParams;
+import android.widget.FrameLayout;
 import java.util.TimeZone;
 
 public final class Main extends Activity {
     /** The window on screen. Replies from Rust outlive any one of them. */
     private static volatile Main top;
     private static boolean listening;
+    /** BASE in theme.rs. */
+    private static final int BASE = 0xfff4f5f7;
 
     private Pad pad;
 
@@ -35,7 +39,22 @@ public final class Main extends Activity {
         }
         top = this;
         pad = new Pad(this);
-        setContentView(pad);
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(BASE);
+        frame.addView(pad);
+        // The clock stays in view; the page runs under the gesture bar.
+        frame.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets top = in.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+            Insets low = in.getInsets(WindowInsets.Type.tappableElement());
+            v.setPadding(Math.max(top.left, low.left), top.top, Math.max(top.right, low.right), Math.max(top.bottom, low.bottom));
+            return in;
+        });
+        setContentView(frame);
+        getWindow().setStatusBarColor(0);
+        getWindow().setNavigationBarColor(0);
+        getWindow().setNavigationBarContrastEnforced(false);
+        int dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        getWindow().getInsetsController().setSystemBarsAppearance(dark, dark);
         pad.requestFocus();
         if (!listening) {
             listening = true;
@@ -133,16 +152,6 @@ public final class Main extends Activity {
         Sound.stopPlaying();
         Pad.done(Pad.PLAY, 0, 0);
         super.onStop();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (focused && c != null) {
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            c.hide(WindowInsets.Type.systemBars());
-        }
     }
 
     @Override

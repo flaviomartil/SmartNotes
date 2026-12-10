@@ -1,15 +1,19 @@
-//! The library: folders on the left, notes on the right.
+//! The library: a drawer of folders on the left, notes on the right.
 use crate::app::*;
 use crate::draw::{rect, Camera, Face, Rect};
 use crate::icons::*;
 use crate::store::{self, View};
 use crate::theme::*;
 
-const BAR: f32 = 64.0;
+/// The drawer, open and closed.
+const OPEN: f32 = 272.0;
+const SHUT: f32 = 72.0;
+/// Where the notes start, under the big title.
+const TOP: f32 = 168.0;
 
 impl App {
-    fn side_w(&self) -> f32 {
-        if self.w < 900.0 { RAIL } else { 232.0 }
+    fn shut(&self) -> f32 {
+        if self.w < 600.0 { 0.0 } else { SHUT }
     }
 
     pub(crate) fn draw_library(&mut self) {
@@ -23,10 +27,12 @@ impl App {
         s.ink_rev += 1;
         s.night = false;
         s.camera = Camera { x: 0.0, y: 0.0, zoom: 1.0 };
-        s.under.fill(rect(0.0, 0.0, self.w, self.h), PAPER);
+        s.under.fill(rect(0.0, 0.0, self.w, self.h), BASE);
         let shown = self.shown();
-        let left = self.side_w();
-        let area = rect(left, HEAD, self.w - left, self.h - HEAD);
+        let over = self.drawer_over();
+        let wide = self.shut() + (OPEN - self.shut()) * self.drawn.now(self.now);
+        let left = if over { self.shut() } else { wide };
+        let area = rect(left, TOP, self.w - left, self.h - TOP);
         if shown.is_empty() {
             self.draw_empty(area);
         } else {
@@ -36,15 +42,27 @@ impl App {
                 View::Blocks => self.draw_blocks(&shown, area),
             }
         }
-        self.draw_side(left);
-        self.draw_top(left);
-        if self.section != Section::Trash && self.picked.is_none() {
-            let b = rect(self.w - 104.0, self.h - 104.0, 68.0, 68.0);
+        self.draw_top(left, shown.len());
+        if self.picked.is_some() {
+            self.draw_actions(left);
+        } else if self.section != Section::Trash {
+            let b = rect(self.w - 100.0, self.h - 100.0, 64.0, 64.0);
             let l = &mut self.scene.ui;
-            l.frame(rect(b.x + 8.0, b.y + 8.0, b.w, b.h), 2.0, LIME, INK);
-            l.fill(b, INK);
-            icon(l, PLUS, b.x + 34.0, b.y + 34.0, 1.3, LIME);
-            self.hit(b.grow(8.0), Hit::New);
+            l.shadow(rect(b.x, b.y + 5.0, b.w, b.h), 32.0, 18.0, alpha(INK, 0.28));
+            l.round(b, 32.0, 0.0, COBALT, COBALT);
+            icon(l, PLUS, b.x + 32.0, b.y + 32.0, 1.1, PAPER);
+            self.hit(b, Hit::New);
+        }
+        if over {
+            let k = self.drawn.now(self.now);
+            if k > 0.0 {
+                let all = rect(0.0, 0.0, self.w, self.h);
+                self.scene.ui.fill(all, alpha(INK, 0.35 * k));
+                self.hit(all, Hit::Drawer);
+            }
+        }
+        if wide > 1.0 {
+            self.draw_side(wide);
         }
     }
 
@@ -54,141 +72,157 @@ impl App {
             _ if !self.search.trim().is_empty() => ("Nothing found", "Search looks at names and typed text."),
             Section::Trash => ("Trash is empty", ""),
             Section::Starred => ("No favorites yet", "Hold a note to add it."),
-            _ => ("No notes here", "Tap + to start one."),
+            _ => ("No notes", "Tap + to start one."),
         };
-        let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h * 0.42);
+        let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h * 0.36);
         let l = &mut self.scene.mid;
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 30.0, cx, cy, INK, head);
-        l.text_mid(&mut self.scene.text, Face::Regular, 18.0, cx, cy + 34.0, SOFT, sub);
+        l.text_mid(&mut self.scene.text, Face::Regular, 21.0, cx, cy, SOFT, head);
+        l.text_mid(&mut self.scene.text, Face::Regular, 16.0, cx, cy + 30.0, IDLE, sub);
     }
 
     fn draw_side(&mut self, w: f32) {
+        const H: f32 = 52.0;
         let h = self.h;
-        let wide = w > RAIL;
         let live = |f: &dyn Fn(&crate::model::Note) -> bool| self.notes.iter().filter(|n| f(n)).count();
         let mut rows = vec![
-            (NOTE, None, "All notes".to_string(), live(&|n| n.trashed.is_none()), Section::All),
-            (STAR, None, "Favorites".to_string(), live(&|n| n.trashed.is_none() && n.starred), Section::Starred),
+            (NOTE, INK, "All notes".to_string(), live(&|n| n.trashed.is_none()), Section::All),
+            (STAR, INK, "Favorites".to_string(), live(&|n| n.trashed.is_none() && n.starred), Section::Starred),
+            (TRASH, INK, "Trash".to_string(), live(&|n| n.trashed.is_some()), Section::Trash),
         ];
         for f in &self.shelf.folders {
-            rows.push((FOLDER, Some(f.color), f.name.clone(), live(&|n| n.trashed.is_none() && n.folder == Some(f.id)), Section::Folder(f.id)));
+            rows.push((FOLDER, mix(f.color, INK, 0.12), f.name.clone(), live(&|n| n.trashed.is_none() && n.folder == Some(f.id)), Section::Folder(f.id)));
         }
-        let gone = (TRASH, None, "Trash".to_string(), live(&|n| n.trashed.is_some()), Section::Trash);
+        let over = self.drawer_over() && w > SHUT;
+        let names = w > OPEN * 0.8;
         let l = &mut self.scene.ui;
-        l.fill(rect(0.0, 0.0, w, h), PAPER);
-        l.fill(rect(0.0, 0.0, w, HEAD), INK);
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 30.0, RAIL / 2.0, 43.0, LIME, "S");
-        if wide {
-            l.text(&mut self.scene.text, Face::SemiBold, 21.0, RAIL - 8.0, 40.0, PAPER, "SmartNotes");
+        if over {
+            l.shadow(rect(0.0, 0.0, w, h), 0.0, 24.0, alpha(INK, 0.2));
         }
+        l.fill(rect(0.0, 0.0, w, h), BASE);
+        icon(l, LIST, 36.0, HEAD / 2.0, 1.0, INK);
         self.hit(rect(0.0, 0.0, w, h), Hit::Chrome);
-        const H: f32 = 54.0;
-        let count = rows.len();
-        let spots = rows.into_iter().enumerate().map(|(i, r)| (HEAD + i as f32 * H, r)).chain([(h - H, gone)]);
-        for (y, (glyph, color, name, n, section)) in spots.collect::<Vec<_>>() {
-            if y + H > h - H && section != Section::Trash {
-                continue;
+        self.hit(rect(12.0, 8.0, 48.0, 48.0), Hit::Drawer);
+        let mut y = HEAD + 8.0;
+        for (i, (glyph, color, name, n, section)) in rows.into_iter().enumerate() {
+            // Folders come after a line.
+            if i == 3 {
+                self.scene.ui.fill(rect(24.0, y + 8.0, w - 48.0, 1.0), LINE);
+                y += 17.0;
             }
-            let c = rect(0.0, y, w, H);
+            if y + H > h {
+                return;
+            }
+            let c = rect(10.0, y + 2.0, w - 20.0, H - 4.0);
             let on = self.section == section;
             let l = &mut self.scene.ui;
             if on {
-                l.fill(c, LIME);
+                l.round(c, 24.0, 0.0, TINT, TINT);
             }
-            if section == Section::Trash {
-                l.fill(rect(0.0, y, w, 1.0), LINE);
-            } else {
-                l.fill(rect(0.0, y + H - 1.0, w, 1.0), if on { INK } else { LINE });
-            }
-            match color {
-                Some(color) => l.frame(rect(25.0, y + 16.0, 22.0, 22.0), 2.0, color, INK),
-                None => icon(l, glyph, 36.0, y + H / 2.0, 1.0, INK),
-            }
-            if wide {
+            icon(l, glyph, 36.0, y + H / 2.0, 0.95, color);
+            if names {
                 let t = &mut self.scene.text;
                 let face = if on { Face::SemiBold } else { Face::Regular };
-                let name = t.fit(face, 18.0, &name, w - 120.0);
-                l.text(t, face, 18.0, RAIL - 8.0, y + 33.0, INK, &name);
+                let name = t.fit(face, 17.0, &name, w - 130.0);
+                l.text(t, face, 17.0, 68.0, y + 32.0, INK, &name);
                 let n = n.to_string();
                 let nw = t.width(Face::Regular, 15.0, &n);
-                l.text(t, Face::Regular, 15.0, w - 22.0 - nw, y + 32.0, SOFT, &n);
+                l.text(t, Face::Regular, 15.0, w - 30.0 - nw, y + 31.0, SOFT, &n);
             }
             self.hit(c, Hit::Section(section));
+            y += H;
         }
-        let y = HEAD + count as f32 * H;
-        if y + H <= h - H {
+        if y + H <= h {
             let l = &mut self.scene.ui;
-            icon(l, PLUS, 36.0, y + H / 2.0, 0.85, SOFT);
-            if wide {
-                l.text(&mut self.scene.text, Face::Regular, 18.0, RAIL - 8.0, y + 33.0, SOFT, "New folder");
+            icon(l, PLUS, 36.0, y + H / 2.0, 0.8, SOFT);
+            if names {
+                l.text(&mut self.scene.text, Face::Regular, 17.0, 68.0, y + 32.0, SOFT, "New folder");
             }
-            self.hit(rect(0.0, y, w, H), Hit::NewFolder);
+            self.hit(rect(10.0, y + 2.0, w - 20.0, H - 4.0), Hit::NewFolder);
         }
-        self.scene.ui.fill(rect(w - 2.0, 0.0, 2.0, h), INK);
     }
 
-    fn draw_top(&mut self, left: f32) {
+    /// The bar at the top, and the big title that scrolls away under it.
+    fn draw_top(&mut self, left: f32, count: usize) {
         let w = self.w;
-        let title = match (&self.picked, self.section) {
-            (Some(p), _) => format!("{} selected", p.len()),
-            (_, Section::All) => "All notes".into(),
-            (_, Section::Starred) => "Favorites".into(),
-            (_, Section::Trash) => "Trash".into(),
-            (_, Section::Folder(f)) => self.shelf.folders.iter().find(|o| o.id == f).map_or(String::new(), |f| f.name.clone()),
-        };
         let typing = matches!(&self.typing, Some(t) if t.field == Field::Search);
-        let picking = self.picked.is_some();
+        let searching = typing || !self.search.is_empty();
+        let (title, sub) = match (&self.picked, self.section) {
+            (Some(p), _) => (format!("{} selected", p.len()), None),
+            _ if searching => ("Search".into(), Some(count)),
+            (_, Section::All) => ("All notes".into(), Some(count)),
+            (_, Section::Starred) => ("Favorites".into(), Some(count)),
+            (_, Section::Trash) => ("Trash".into(), Some(count)),
+            (_, Section::Folder(f)) => (self.shelf.folders.iter().find(|o| o.id == f).map_or(String::new(), |f| f.name.clone()), Some(count)),
+        };
+        let t = &mut self.scene.text;
+        let cx = (left + w) / 2.0;
+        let gone = (self.scroll_y / 60.0).clamp(0.0, 1.0);
+        let l = &mut self.scene.mid;
+        l.text_mid(t, Face::Regular, 38.0, cx, 112.0 - self.scroll_y, INK, &title);
+        if let Some(n) = sub {
+            let s = if n == 1 { "1 note".into() } else { format!("{n} notes") };
+            l.text_mid(t, Face::Regular, 15.0, cx, 138.0 - self.scroll_y, SOFT, &s);
+        }
+
         let l = &mut self.scene.ui;
-        l.fill(rect(left, 0.0, w - left, BAR), if picking { LIME } else { PAPER });
-        l.fill(rect(left, BAR - 2.0, w - left, 2.0), INK);
-        l.text(&mut self.scene.text, Face::SemiBold, 25.0, left + 28.0, 41.0, INK, &title);
+        l.fill(rect(left, 0.0, w - left, HEAD), alpha(BASE, gone));
         let mut spots = Vec::new();
-        let mut x = w;
-        if picking {
-            for (glyph, hit) in [(CLOSE, Hit::DoneSelecting), (TRASH, Hit::TrashPicked), (FOLDER, Hit::MovePicked), (STAR, Hit::StarPicked)] {
-                x -= 60.0;
-                icon(l, glyph, x + 30.0, 31.0, 1.05, INK);
-                spots.push((rect(x, 0.0, 60.0, BAR), hit));
-            }
-        } else if self.section == Section::Trash {
-            let b = rect(w - 168.0, 12.0, 144.0, 40.0);
-            l.frame(b, 1.0, PAPER, INK);
-            l.text_mid(&mut self.scene.text, Face::Regular, 17.0, b.x + 72.0, b.y + 26.0, INK, "Empty Trash");
-            spots.push((b, Hit::EmptyTrash));
-        } else {
-            for (glyph, view) in [(CUBE, View::Blocks), (LIST, View::List), (GRID, View::Grid)] {
-                x -= 56.0;
-                if self.shelf.view == view {
-                    l.fill(rect(x, 0.0, 56.0, BAR - 2.0), LIME);
-                }
-                icon(l, glyph, x + 28.0, 31.0, 1.0, INK);
-                spots.push((rect(x, 0.0, 56.0, BAR), Hit::Look(view)));
-            }
-            l.fill(rect(x, 0.0, 1.0, BAR - 2.0), LINE);
-            x -= 56.0;
-            icon(l, SORT, x + 28.0, 31.0, 1.0, INK);
-            spots.push((rect(x, 0.0, 56.0, BAR), Hit::Menu(Menu::Sort)));
-            let fw = (x - left - 240.0).clamp(120.0, 300.0);
-            let b = rect(x - fw - 8.0, 12.0, fw, 40.0);
-            l.frame(b, if typing { 2.0 } else { 1.0 }, PAPER, if typing { INK } else { IDLE });
-            icon(l, SEARCH, b.x + 22.0, b.y + 20.0, 0.85, SOFT);
-            let t = &mut self.scene.text;
-            let empty = self.search.is_empty();
-            let (s, c) = if empty && !typing { ("Search", SOFT) } else { (self.search.as_str(), INK) };
-            let s = t.fit(Face::Regular, 18.0, s, fw - 84.0);
-            let end = l.text(t, Face::Regular, 18.0, b.x + 42.0, b.y + 26.0, c, &s);
+        let mut x = left + if left < SHUT { 60.0 } else { 12.0 };
+        if left < SHUT {
+            icon(l, LIST, 36.0, HEAD / 2.0, 1.0, INK);
+            spots.push((rect(12.0, 8.0, 48.0, 48.0), Hit::Drawer));
+        }
+        if self.picked.is_some() {
+            icon(l, CLOSE, x + 24.0, HEAD / 2.0, 0.85, INK);
+            spots.push((rect(x, 8.0, 48.0, 48.0), Hit::DoneSelecting));
+            x += 56.0;
+        } else if searching {
+            let b = rect(x, 8.0, w - x - 16.0, 48.0);
+            l.round(b, 24.0, 0.0, PAPER, PAPER);
+            icon(l, SEARCH, b.x + 26.0, b.y + 24.0, 0.85, SOFT);
+            let (s, c) = if self.search.is_empty() { ("Search notes", IDLE) } else { (self.search.as_str(), INK) };
+            let s = t.fit(Face::Regular, 18.0, s, b.w - 110.0);
+            let end = l.text(t, Face::Regular, 18.0, b.x + 50.0, b.y + 30.0, c, &s);
             if typing {
-                l.fill(rect(end + 1.0, b.y + 10.0, 2.0, 20.0), COBALT);
+                let at = if self.search.is_empty() { b.x + 48.0 } else { end + 1.0 };
+                l.fill(rect(at, b.y + 13.0, 2.0, 22.0), COBALT);
             }
+            icon(l, CLOSE, b.right() - 26.0, b.y + 24.0, 0.65, SOFT);
             spots.push((b, Hit::Search));
-            if !empty {
-                icon(l, CLOSE, b.right() - 20.0, b.y + 20.0, 0.6, SOFT);
-                spots.push((rect(b.right() - 44.0, b.y, 44.0, b.h), Hit::Dismiss));
+            spots.push((rect(b.right() - 48.0, b.y, 48.0, 48.0), Hit::Dismiss));
+        } else {
+            let mut at = w - 8.0;
+            let mut buttons = vec![(MORE, Hit::Menu(Menu::Sort)), (SEARCH, Hit::Search)];
+            if self.section == Section::Trash {
+                buttons = vec![(MORE, Hit::Menu(Menu::Bin))];
+            }
+            for (glyph, hit) in buttons {
+                at -= 52.0;
+                icon(l, glyph, at + 24.0, HEAD / 2.0, 0.95, INK);
+                spots.push((rect(at, 8.0, 48.0, 48.0), hit));
             }
         }
-        self.hit(rect(left, 0.0, w - left, BAR), Hit::Chrome);
+        if !searching {
+            l.text(t, Face::SemiBold, 20.0, x + 12.0, HEAD / 2.0 + 7.0, alpha(INK, gone), &title);
+        }
+        self.hit(rect(left, 0.0, w - left, HEAD), Hit::Chrome);
         for (r, h) in spots {
             self.hit(r, h);
+        }
+    }
+
+    /// What can be done with the picked notes.
+    fn draw_actions(&mut self, left: f32) {
+        let bar = rect(left + (self.w - left - 360.0) / 2.0, self.h - 92.0, 360.0, 72.0);
+        self.scene.ui.raised(bar, 24.0, PAPER);
+        self.hit(bar, Hit::Chrome);
+        let all = [(STAR, "Favorite", Hit::StarPicked), (FOLDER, "Move", Hit::MovePicked), (TRASH, "Delete", Hit::TrashPicked)];
+        for (i, (glyph, name, hit)) in all.into_iter().enumerate() {
+            let c = rect(bar.x + i as f32 * 120.0, bar.y, 120.0, 72.0);
+            let l = &mut self.scene.ui;
+            icon(l, glyph, c.x + 60.0, c.y + 28.0, 0.95, INK);
+            l.text_mid(&mut self.scene.text, Face::Regular, 14.0, c.x + 60.0, c.y + 59.0, INK, name);
+            self.hit(c.grow(-4.0), hit);
         }
     }
 
@@ -196,11 +230,10 @@ impl App {
     fn draw_tick(&mut self, i: usize, x: f32, y: f32) {
         let Some(p) = &self.picked else { return };
         let on = p.contains(&i);
-        let r = rect(x, y, 32.0, 32.0);
         let l = &mut self.scene.mid;
-        l.frame(r, 2.0, if on { LIME } else { PAPER }, INK);
+        l.round(rect(x, y, 28.0, 28.0), 14.0, 2.0, if on { COBALT } else { alpha(PAPER, 0.8) }, if on { COBALT } else { IDLE });
         if on {
-            icon(l, CHECK, x + 16.0, y + 16.0, 0.85, INK);
+            icon(l, CHECK, x + 14.0, y + 14.0, 0.65, PAPER);
         }
     }
 
@@ -214,87 +247,79 @@ impl App {
     }
 
     fn draw_grid(&mut self, shown: &[usize], area: Rect) {
-        const GAP: f32 = 28.0;
-        let pad = 32.0;
-        let cols = (((area.w - 2.0 * pad + GAP) / (212.0 + GAP)) as usize).max(1);
+        const GAP: f32 = 24.0;
+        let pad = 28.0;
+        let cols = (((area.w - 2.0 * pad + GAP) / (176.0 + GAP)) as usize).max(2);
         let w = ((area.w - 2.0 * pad + GAP) / cols as f32 - GAP).floor();
-        let thumb = (w * 1.04).floor();
-        let h = thumb + 64.0;
+        let thumb = (w * 1.2).floor();
+        let h = thumb + 60.0;
         let rows = shown.len().div_ceil(cols);
-        self.tall = area.y + pad + rows as f32 * (h + GAP) + 80.0;
+        self.tall = area.y + rows as f32 * (h + GAP) + 100.0;
         for (k, &i) in shown.iter().enumerate() {
-            let c = rect(area.x + pad + (k % cols) as f32 * (w + GAP), area.y + pad + (k / cols) as f32 * (h + GAP) - self.scroll_y, w, h);
+            let c = rect(area.x + pad + (k % cols) as f32 * (w + GAP), area.y + (k / cols) as f32 * (h + GAP) - self.scroll_y, w, h);
             if c.y > self.h || c.bottom() < 0.0 {
                 continue;
             }
-            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
-            let l = &mut self.scene.under;
-            l.fill(rect(c.x + 6.0, c.y + 6.0, c.w, c.h), if picked { LIME } else { LINE });
-            l.frame(c, 2.0, PAPER, INK);
-            self.mini(i, 0, rect(c.x + 2.0, c.y + 2.0, w - 4.0, thumb - 2.0), false);
+            let r = rect(c.x, c.y, w, thumb);
+            self.mini(i, 0, r, false);
             let caption = self.caption(i);
+            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
             let n = &self.notes[i];
             let l = &mut self.scene.mid;
             let t = &mut self.scene.text;
-            l.frame(c, 2.0, [0; 4], INK);
-            l.fill(rect(c.x, c.y + thumb, w, 2.0), INK);
-            l.frame(rect(c.x, c.y, 44.0, 14.0), 2.0, n.color, INK);
+            l.crop(r, 16.0, BASE, if picked { COBALT } else { LINE });
+            if picked {
+                l.round(r, 16.0, 2.5, alpha(COBALT, 0.06), COBALT);
+            }
+            let name = t.fit(Face::SemiBold, 16.0, &n.name, w - 30.0);
+            let end = l.text(t, Face::SemiBold, 16.0, c.x + 4.0, r.bottom() + 25.0, INK, &name);
             if n.starred {
-                let b = rect(c.right() - 38.0, c.y, 38.0, 38.0);
-                l.frame(b, 2.0, LIME, INK);
-                icon(l, STAR, b.x + 19.0, b.y + 19.0, 0.8, INK);
+                icon(l, STAR, end + 14.0, r.bottom() + 20.0, 0.55, COBALT);
             }
-            let name = t.fit(Face::SemiBold, 17.0, &n.name, w - 64.0);
-            l.text(t, Face::SemiBold, 17.0, c.x + 16.0, c.y + thumb + 29.0, INK, &name);
-            l.text(t, Face::Regular, 14.0, c.x + 16.0, c.y + thumb + 50.0, SOFT, &caption);
-            if self.picked.is_none() {
-                icon(l, MORE, c.right() - 24.0, c.y + thumb + 32.0, 0.8, INK);
-            }
-            self.draw_tick(i, c.x + 12.0, c.y + 24.0);
+            l.text(t, Face::Regular, 14.0, c.x + 4.0, r.bottom() + 46.0, SOFT, &caption);
+            self.draw_tick(i, c.x + 12.0, c.y + 12.0);
             self.hit(c, Hit::Card(i));
-            if self.picked.is_none() {
-                self.hit(rect(c.right() - 52.0, c.y + thumb, 52.0, 64.0), Hit::Menu(Menu::Note(i)));
-            }
         }
     }
 
     fn draw_list(&mut self, shown: &[usize], area: Rect) {
-        const H: f32 = 72.0;
+        const H: f32 = 84.0;
         self.tall = area.y + shown.len() as f32 * H + 120.0;
+        // One white sheet behind all of them.
+        let sheet = rect(area.x + 20.0, area.y - self.scroll_y, area.w - 40.0, shown.len() as f32 * H + 16.0);
+        self.scene.under.round(sheet, 24.0, 0.0, PAPER, PAPER);
         for (k, &i) in shown.iter().enumerate() {
-            let c = rect(area.x, area.y + k as f32 * H - self.scroll_y, area.w, H);
+            let c = rect(sheet.x, sheet.y + 8.0 + k as f32 * H, sheet.w, H);
             if c.y > self.h || c.bottom() < 0.0 {
                 continue;
             }
-            let r = rect(c.x + 28.0, c.y + 10.0, 50.0, 52.0);
+            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
+            if picked {
+                self.scene.under.round(rect(c.x + 8.0, c.y + 2.0, c.w - 16.0, H - 4.0), 16.0, 0.0, TINT, TINT);
+            }
+            let r = rect(c.x + 20.0, c.y + 11.0, 54.0, 62.0);
             self.mini(i, 0, r, false);
             let caption = self.caption(i);
             let n = &self.notes[i];
             let folder = self.shelf.folders.iter().find(|f| Some(f.id) == n.folder).map_or("", |f| &f.name);
-            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
-            if picked {
-                self.scene.under.fill(c, mix(LIME, PAPER, 0.6));
-            }
             let l = &mut self.scene.mid;
             let t = &mut self.scene.text;
-            l.fill(rect(c.x, c.bottom() - 1.0, c.w, 1.0), LINE);
-            l.frame(r, 2.0, [0; 4], INK);
-            l.fill(rect(r.x - 8.0, r.y, 6.0, r.h), n.color);
-            let name = t.fit(Face::SemiBold, 19.0, &n.name, c.w * 0.4);
-            let end = l.text(t, Face::SemiBold, 19.0, c.x + 104.0, c.y + 43.0, INK, &name);
+            l.crop(r, 10.0, if picked { TINT } else { PAPER }, LINE);
+            if k > 0 && !picked {
+                l.fill(rect(c.x + 94.0, c.y, c.w - 118.0, 1.0), LINE);
+            }
+            let name = t.fit(Face::SemiBold, 18.0, &n.name, c.w * 0.5);
+            let end = l.text(t, Face::SemiBold, 18.0, c.x + 94.0, c.y + 38.0, INK, &name);
             if n.starred {
-                icon(l, STAR, end + 22.0, c.y + 36.0, 0.75, INK);
+                icon(l, STAR, end + 16.0, c.y + 32.0, 0.6, COBALT);
             }
-            l.text(t, Face::Regular, 17.0, c.x + c.w * 0.55, c.y + 43.0, SOFT, folder);
-            l.text(t, Face::Regular, 17.0, c.x + c.w * 0.72, c.y + 43.0, SOFT, &caption);
+            l.text(t, Face::Regular, 15.0, c.x + 94.0, c.y + 62.0, SOFT, &caption);
             if self.picked.is_none() {
-                icon(l, MORE, c.right() - 36.0, c.y + 36.0, 0.9, INK);
+                let fw = t.width(Face::Regular, 15.0, folder);
+                l.text(t, Face::Regular, 15.0, c.right() - 28.0 - fw, c.y + 48.0, SOFT, folder);
             }
-            self.draw_tick(i, c.right() - 56.0, c.y + 20.0);
+            self.draw_tick(i, c.right() - 56.0, c.y + 28.0);
             self.hit(c, Hit::Card(i));
-            if self.picked.is_none() {
-                self.hit(rect(c.right() - 72.0, c.y, 72.0, H), Hit::Menu(Menu::Note(i)));
-            }
         }
     }
 
@@ -353,7 +378,7 @@ impl App {
             let w = t.width(Face::SemiBold, 15.0, &name) + 24.0;
             let b = rect(p[0] - w / 2.0, p[1] - 15.0, w, 30.0);
             let l = &mut self.scene.mid;
-            l.frame(b, 2.0, if picked { INK } else { PAPER }, INK);
+            l.round(b, 15.0, 1.0, if picked { COBALT } else { PAPER }, if picked { COBALT } else { LINE });
             l.text_mid(t, Face::SemiBold, 15.0, p[0], p[1] + 5.0, if picked { PAPER } else { INK }, &name);
             self.hit(b.grow(6.0), Hit::Card(n));
         }
