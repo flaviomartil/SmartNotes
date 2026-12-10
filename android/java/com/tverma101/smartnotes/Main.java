@@ -86,6 +86,28 @@ public final class Main extends Activity {
             listening = true;
             new Thread(Main::listen, "asks").start();
         }
+        if (saved == null) handOver(getIntent());
+    }
+
+    /** A PDF handed over by another app, waiting for Rust to ask for it. */
+    private static Uri incoming;
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        handOver(i);
+    }
+
+    private void handOver(Intent i) {
+        if (i == null) return;
+        boolean send = Intent.ACTION_SEND.equals(i.getAction());
+        if (!send && !Intent.ACTION_VIEW.equals(i.getAction())) return;
+        Uri u = send ? i.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class) : i.getData();
+        if (u == null) return;
+        String type = i.getType() != null ? i.getType() : getContentResolver().getType(u);
+        if (!"application/pdf".equals(type)) return;
+        incoming = u;
+        Pad.worksheet();
     }
 
     private static void listen() {
@@ -105,6 +127,12 @@ public final class Main extends Activity {
                 pick(what, id, new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*"));
                 break;
             case Pad.PDF:
+                if (incoming != null) {
+                    Uri u = incoming;
+                    incoming = null;
+                    new Thread(() -> Files.pdf(this, u, id), "files").start();
+                    break;
+                }
                 pick(what, id, new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf"));
                 break;
             case Pad.EXPORT:

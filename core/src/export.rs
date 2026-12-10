@@ -156,7 +156,8 @@ pub fn pdf(n: &Note, text: &Text, sums: bool, dir: &Path) -> io::Result<Vec<u8>>
         }
         for q in n.alive() {
             let f = n.questions[q].frame;
-            if !here(&f) {
+            // A printed page goes out as it was printed, with only your writing on it.
+            if !here(&f) || page.back.is_some() {
                 continue;
             }
             let y = f.y - top;

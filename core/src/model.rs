@@ -396,11 +396,22 @@ impl Note {
     }
 
     /// Frames grow as you write towards the bottom, and push what is below.
+    /// On a printed page the print can't move, so a frame only grows into
+    /// free space and pushes nothing.
     fn make_room(&mut self, q: usize, bottom: f32) {
-        let f = &mut self.questions[q].frame;
+        let f = self.questions[q].frame;
         if f.bottom() >= bottom {
             return;
         }
+        let page = page_at(f.y);
+        if self.pages.get(page).is_some_and(|p| p.back.is_some()) {
+            let wide = |g: &Rect| g.x < f.right() && f.x < g.right();
+            let next = self.alive().map(|o| self.questions[o].frame).filter(|g| g.y >= f.bottom() && wide(g)).map(|g| g.y - 8.0);
+            let end = next.fold(page_rect(page).bottom() - 12.0, f32::min);
+            self.questions[q].frame.h = (bottom.min(end) - f.y).max(f.h);
+            return;
+        }
+        let f = &mut self.questions[q].frame;
         f.h = bottom - f.y;
         let f = *f;
         let below: Vec<usize> = self.alive().filter(|&o| o != q && self.questions[o].frame.y > f.y).collect();
@@ -428,6 +439,61 @@ impl Note {
         self.cover();
         self.record(Undo::Frame(q));
         Some(q)
+    }
+
+    /// Boxes questions found on a page, in the page's own units, leaving out
+    /// any that would cover a box already there. Makes no undo step.
+    pub fn box_found(&mut self, page: usize, found: &[Rect]) -> usize {
+        let top = page_rect(page).y;
+        let mut made = 0;
+        for r in found {
+            let r = rect(r.x, r.y + top, r.w, r.h);
+            if self.alive().any(|q| self.questions[q].frame.overlaps(&r)) {
+                continue;
+            }
+            self.questions.push(Question { frame: r, alive: true, script: None });
+            made += 1;
+        }
+        if made > 0 {
+            self.in_order();
+        }
+        made
+    }
+
+    /// Numbers questions in reading order: page by page, row by row, left to right.
+    /// Only safe inside an undo step that keeps everything.
+    fn in_order(&mut self) {
+        let mut by: Vec<usize> = (0..self.questions.len()).collect();
+        by.sort_by(|&a, &b| self.questions[a].frame.y.total_cmp(&self.questions[b].frame.y));
+        let mut row = (0, f32::MIN);
+        let mut keyed: Vec<(usize, f32, usize)> = by
+            .into_iter()
+            .map(|q| {
+                let f = self.questions[q].frame;
+                if f.y > row.1 + 40.0 {
+                    row = (row.0 + 1, f.y);
+                }
+                (row.0, f.x, q)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let old = std::mem::take(&mut self.questions);
+        self.questions = keyed.iter().map(|k| old[k.2].clone()).collect();
+        self.adopt();
+    }
+
+    /// Everything on the pages, to hand back to `changed_since` as one undo step.
+    pub fn keep(&self) -> Content {
+        Content { pages: self.pages.clone(), items: self.items.clone(), questions: self.questions.clone() }
+    }
+
+    pub fn changed_since(&mut self, old: Content) {
+        self.record(Undo::All(Box::new(old)));
+    }
+
+    /// Whether anything is written in a question yet. Says nothing about right or wrong.
+    pub fn answered(&self, q: usize) -> bool {
+        self.in_question(q).next().is_some()
     }
 
     pub fn unframe(&mut self, q: usize) {

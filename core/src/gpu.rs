@@ -212,14 +212,15 @@ impl Gpu {
     /// Loads pictures as they come into view and lets go of old ones.
     fn fetch(&mut self, scene: &Scene) {
         self.clock += 1;
-        let Some(dir) = &scene.assets else { return };
+        let dir = scene.assets.as_deref();
         for (id, ..) in scene.pictures.iter().chain(scene.ui_pictures.iter().map(|p| &p.1)) {
             if let Some(i) = self.images.get_mut(id) {
                 i.1 = self.clock;
                 continue;
             }
             // A picture that won't open stays blank.
-            let mut b = store::picture(dir, *id).unwrap_or(store::Bitmap { w: 1, h: 1, rgba: vec![0; 4] });
+            let found = if *id >= crate::demo::BUILT_IN { crate::demo::built_in(*id) } else { dir.and_then(|d| store::picture(d, *id)) };
+            let mut b = found.unwrap_or(store::Bitmap { w: 1, h: 1, rgba: vec![0; 4] });
             let size = Extent3d { width: b.w, height: b.h, depth_or_array_layers: 1 };
             let tex = self.dev.create_texture(&TextureDescriptor {
                 label: None,

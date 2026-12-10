@@ -298,7 +298,11 @@ impl App {
     fn caption(&self, i: usize) -> String {
         let n = &self.notes[i];
         let mut s = store::when(n.edited);
-        if n.pages.len() > 1 {
+        // How far along a worksheet is. Written in, not right or wrong.
+        let qs: Vec<usize> = n.alive().collect();
+        if !qs.is_empty() && !n.locked {
+            s = format!("{} of {} answered  ·  {s}", qs.iter().filter(|&&q| n.answered(q)).count(), qs.len());
+        } else if n.pages.len() > 1 {
             s += &format!("  ·  {} pages", n.pages.len());
         }
         for t in &n.tags {

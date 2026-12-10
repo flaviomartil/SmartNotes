@@ -393,11 +393,11 @@ fn notes_go_in_folders_and_search_finds_typed_words() {
     d.write("QUIZ");
     assert_eq!(d.app.shown().len(), 1);
     d.app.key('\u{1b}');
-    assert_eq!(d.app.shown().len(), 6);
+    assert_eq!(d.app.shown().len(), 7);
     // Removing a folder never removes notes.
     let at = d.app.shelf.folders.len() - 1;
     d.app.tap(Hit::DropFolder(at));
-    assert_eq!(d.app.shown().len(), 6);
+    assert_eq!(d.app.shown().len(), 7);
 }
 
 #[test]
@@ -409,10 +409,10 @@ fn the_trash_gives_notes_back() {
     assert_eq!(d.app.shown(), [2]);
     d.app.tap(Hit::Restore(2));
     d.app.tap(Hit::Section(Section::All));
-    assert_eq!(d.app.shown().len(), 6);
+    assert_eq!(d.app.shown().len(), 7);
     d.app.tap(Hit::Trash(2));
     d.app.tap(Hit::EmptyTrash);
-    assert_eq!(d.app.notes.len(), 5);
+    assert_eq!(d.app.notes.len(), 6);
 }
 
 #[test]
@@ -469,7 +469,7 @@ fn everything_is_there_after_a_restart() {
     let n = app.notes.iter().find(|n| n.id == id).unwrap();
     assert_eq!(n.items, items);
     assert_eq!(app.shelf.kit.nib, Nib::Pencil);
-    assert_eq!(app.notes.len(), 7);
+    assert_eq!(app.notes.len(), 8);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -479,7 +479,7 @@ fn a_broken_file_never_loses_the_others() {
     App::load(1200.0, 750.0, 2.0, &dir);
     std::fs::write(dir.join("note-3.bin"), b"\x01nonsense").unwrap();
     let app = App::load(1200.0, 750.0, 2.0, &dir);
-    assert_eq!(app.notes.len(), 5);
+    assert_eq!(app.notes.len(), 6);
     // The bad file is set aside, not thrown away.
     assert!(dir.join("note-3.unreadable").exists());
     std::fs::remove_dir_all(dir).unwrap();
@@ -747,4 +747,107 @@ fn notes_from_the_last_version_still_open() {
     assert_eq!(again.shelf.folders.len(), 3);
     assert!(again.notes.iter().any(|n| n.name == "Old note"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- worksheets ----
+
+/// Where page point (x, y) is on the screen.
+fn screen(d: &Desk, x: f32, y: f32) -> [f32; 2] {
+    let c = d.app.scene.camera;
+    [x * c.zoom + c.x, y * c.zoom + c.y]
+}
+
+#[test]
+fn the_finder_boxes_each_printed_question() {
+    use smartnotes::demo::{built_in, BUILT_IN};
+    use smartnotes::find::questions;
+    // Four questions down the first page, under a title it leaves out.
+    let one = questions(&built_in(BUILT_IN).unwrap(), true);
+    assert_eq!(one.len(), 4);
+    assert!(one[0].y > 200.0, "the title isn't a question");
+    assert!(one.windows(2).all(|w| w[0].bottom() <= w[1].y), "boxes don't overlap");
+    assert!(one.iter().all(|r| r.bottom() < 1450.0), "the page number stays out");
+    // Two by two, then one across: read row by row.
+    let two = questions(&built_in(BUILT_IN + 1).unwrap(), false);
+    assert_eq!(two.len(), 5);
+    assert!(two[0].x < two[1].x && (two[0].y - two[1].y).abs() < 10.0);
+    assert!(two[0].right() <= two[1].x, "side by side, not on top of each other");
+    assert!(two[4].w > 900.0, "the last one runs across the page");
+    // The "y =" line to write on belongs to question 9, not a question of its own.
+    assert!(two[4].bottom() > 1340.0);
+}
+
+#[test]
+fn the_finder_reads_a_grey_photo_too() {
+    use smartnotes::demo::{built_in, BUILT_IN};
+    let mut page = built_in(BUILT_IN).unwrap();
+    // Dim paper, uneven light and specks.
+    let w = page.w as usize;
+    for (i, p) in page.rgba.chunks_mut(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let light = 0.72 + 0.1 * (x as f32 / w as f32);
+        let speck = if (x * 7919 + y * 104729) % 4001 == 0 { 0.5 } else { 1.0 };
+        for c in &mut p[..3] {
+            *c = (*c as f32 * light * speck) as u8;
+        }
+    }
+    assert_eq!(smartnotes::find::questions(&page, true).len(), 4);
+}
+
+#[test]
+fn a_worksheet_comes_in_with_its_questions_boxed_as_one_step() {
+    use smartnotes::demo::BUILT_IN;
+    let mut d = Desk::new();
+    d.app.pdf_ready(BUILT_IN, 2, "Algebra sheet");
+    let n = d.app.note().unwrap();
+    assert_eq!((n.pages.len(), n.alive().count()), (2, 9));
+    assert_eq!(n.name, "Algebra sheet");
+    // Numbered in reading order.
+    let tops: Vec<f32> = n.alive().map(|q| n.questions[q].frame.y).collect();
+    assert!(tops.windows(2).all(|w| w[0] <= w[1] + 10.0));
+    // One undo takes back the pages and the boxes together.
+    d.app.undo();
+    let n = d.app.note().unwrap();
+    assert_eq!((n.pages.len(), n.alive().count()), (1, 0));
+    d.app.redo();
+    assert_eq!(d.app.note().unwrap().alive().count(), 9);
+    // Looking again finds nothing new.
+    d.app.tap(Hit::FindQuestions);
+    assert_eq!(d.app.note().unwrap().alive().count(), 9);
+}
+
+#[test]
+fn boxes_can_be_left_off_a_new_worksheet() {
+    let mut d = Desk::new();
+    d.app.tap(Hit::Set(smartnotes::settings::Set::Find));
+    d.app.pdf_ready(smartnotes::demo::BUILT_IN, 2, "");
+    assert_eq!(d.app.note().unwrap().alive().count(), 0);
+    // Asked for, they come.
+    d.app.tap(Hit::FindQuestions);
+    assert_eq!(d.app.note().unwrap().alive().count(), 9);
+    d.app.undo();
+    assert_eq!(d.app.note().unwrap().alive().count(), 0);
+}
+
+#[test]
+fn writing_on_a_worksheet_never_moves_the_print() {
+    let mut d = Desk::with(|a| a.open(6));
+    let before: Vec<_> = { let n = d.app.note().unwrap(); n.alive().map(|q| n.questions[q].frame).collect() };
+    // Down to the very bottom of question 1.
+    let (a, b) = (screen(&d, 700.0, 440.0), screen(&d, 720.0, 512.0));
+    d.drag(Kind::Pen, a, b);
+    let n = d.app.note().unwrap();
+    let after: Vec<_> = n.alive().map(|q| n.questions[q].frame).collect();
+    assert!(after[0].bottom() > before[0].bottom() && after[0].bottom() < before[1].y, "grows only into the gap");
+    assert_eq!(after[1..], before[1..], "nothing below moves");
+    assert_eq!(n.pages.len(), 2);
+}
+
+#[test]
+fn the_sample_worksheet_is_not_marked() {
+    let d = Desk::with(|a| a.open(6));
+    let n = d.app.note().unwrap();
+    assert!(n.alive().all(|q| n.state(q) == State::Unread));
+    assert!(n.answered(n.alive().next().unwrap()));
+    assert!(!n.answered(n.alive().nth(1).unwrap()));
 }

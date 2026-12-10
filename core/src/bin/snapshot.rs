@@ -397,6 +397,19 @@ fn main() {
             a.open(0);
             a.tap(Hit::Menu(Menu::Ai));
         }),
+        ("worksheet", 2.0, |a| a.open(6)),
+        ("sheet2", 2.0, |a| {
+            a.open(6);
+            a.tap(Hit::GoPage(1));
+        }),
+        ("sheet-helper", 2.0, |a| {
+            a.open(6);
+            a.tap(Hit::Menu(Menu::Ai));
+        }),
+        ("new", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::New);
+        }),
     ];
     for (name, at, set) in scenes {
         if !only.is_empty() && !only.iter().any(|o| o == name) {

@@ -8,6 +8,7 @@ A fast handwritten notes app for Android tablets.
 
 | | |
 |---|---|
+| Worksheets | Open a PDF, share one from another app, or photograph a page. Each printed question gets its own box, and boxes never move the print. The library shows how many you've answered |
 | Write | Ball pen, fountain pen, brush and pencil, in five widths and 18 colours |
 | Highlight | Freehand or ruler-straight |
 | Erase | Whole strokes, or just the part you rub |
@@ -17,7 +18,7 @@ A fast handwritten notes app for Android tablets.
 | Add | Pictures, photos from the camera, PDFs to write on, and sound recordings |
 | Pages | Ten kinds of paper in five colours. Add, copy, reorder, delete |
 | Organize | Folders, tags, favorites, search, and a trash that gives notes back |
-| Share | Save, share or print a note as a PDF, or save a page as a picture |
+| Share | Save, share or print a note as a PDF (a worksheet goes out clean, without its boxes), or save a page as a picture |
 | Lock | Keep notes behind a PIN. Forgot it? Your tablet's own lock resets it |
 | Back up | All your notes in one file, and back again without doubling up |
 | Settings | Light, dark or match the tablet, what the pen's button does, steadier lines, paper for new notes, and more |

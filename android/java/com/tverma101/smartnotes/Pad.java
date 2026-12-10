@@ -33,6 +33,8 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
     /** Going out of view. Waits until everything is on disk. */
     static native void save();
     static native void show();
+    /** A PDF came from another app; Rust will ask for it as a PDF. */
+    static native void worksheet();
     static native void night(boolean on);
     static native void key(int c);
     static native void done(int what, long id, int count);

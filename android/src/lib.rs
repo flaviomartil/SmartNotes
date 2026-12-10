@@ -46,6 +46,8 @@ enum Msg {
     Night(bool),
     /// Back in view.
     Show,
+    /// Another app sent a PDF.
+    Worksheet,
 }
 
 // Both directions. Pad.java has the same numbers.
@@ -144,6 +146,7 @@ fn run(rx: Receiver<Msg>) {
     let mut out: Option<(Screen, Window)> = None;
     let mut due: Option<f64> = None;
     let mut night = false;
+    let mut waiting = false;
     loop {
         let mut next = match due.filter(|_| out.is_some()) {
             None => match rx.recv() {
@@ -175,6 +178,9 @@ fn run(rx: Receiver<Msg>) {
                                 owner: yes("SMARTNOTES_SECURE"),
                             };
                             a.set_night(night);
+                            if std::mem::take(&mut waiting) {
+                                a.worksheet_in();
+                            }
                             app = Some(a);
                         }
                     }
@@ -232,6 +238,10 @@ fn run(rx: Receiver<Msg>) {
                         a.set_night(on);
                     }
                 }
+                Msg::Worksheet => match &mut app {
+                    Some(a) => a.worksheet_in(),
+                    None => waiting = true,
+                },
                 Msg::Show => {
                     if let Some(a) = &mut app {
                         a.show();
@@ -318,6 +328,11 @@ pub extern "system" fn Java_com_tverma101_smartnotes_Pad_back(_: *mut c_void, _:
 #[no_mangle]
 pub extern "system" fn Java_com_tverma101_smartnotes_Pad_night(_: *mut c_void, _: *mut c_void, on: u8) {
     send(Msg::Night(on != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_worksheet(_: *mut c_void, _: *mut c_void) {
+    send(Msg::Worksheet);
 }
 
 #[no_mangle]

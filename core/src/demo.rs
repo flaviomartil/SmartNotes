@@ -2,9 +2,11 @@
 //! Everything here is made up: no real handwriting, and no real checker.
 use crate::draw::rect;
 use crate::hand::write;
-use crate::model::{Body, Id, Item, Look, Nib, Note, Page, Point, Question, Reading, Script, Template};
+use crate::draw::Rect;
+use crate::model::{Body, Id, Item, Look, Nib, Note, Page, Point, Question, Reading, Script, Template, STRIDE};
+use crate::print::{self, bold, print, Print};
 use crate::shapes::{stretch, Shape};
-use crate::store::{now, Folder, Shelf};
+use crate::store::{now, Bitmap, Folder, Shelf};
 use crate::theme::*;
 
 const SIZE: f32 = 37.0;
@@ -232,6 +234,75 @@ fn cells() -> Note {
         .0
 }
 
+/// Pictures made here, not kept in files: the sample worksheet's pages.
+pub const BUILT_IN: Id = 1 << 40;
+
+pub fn built_in(id: Id) -> Option<Bitmap> {
+    let (lines, rules) = sheet(id.checked_sub(BUILT_IN)?)?;
+    Some(print::page(&lines, &rules))
+}
+
+/// A made-up worksheet, as it would come from a PDF.
+fn sheet(page: u64) -> Option<(Vec<Print<'static>>, Vec<Rect>)> {
+    let ask = |out: &mut Vec<Print<'static>>, x: f32, y: f32, n: &'static str, text: &'static str| {
+        out.push(bold(x, y, 28.0, n));
+        out.push(print(x + 48.0, y, 28.0, text));
+    };
+    let mut l = Vec::new();
+    let mut rules = Vec::new();
+    match page {
+        0 => {
+            l.push(bold(72.0, 112.0, 42.0, "Linear equations"));
+            l.push(print(72.0, 154.0, 21.0, "Practice sheet B. Show your working under each question."));
+            l.push(print(716.0, 104.0, 20.0, "Name"));
+            l.push(print(716.0, 148.0, 20.0, "Date"));
+            rules.extend([rect(778.0, 106.0, 278.0, 2.0), rect(778.0, 150.0, 278.0, 2.0), rect(72.0, 186.0, 984.0, 3.0)]);
+            ask(&mut l, 72.0, 262.0, "1.", "Solve for x:   3x + 5 = 20");
+            ask(&mut l, 72.0, 562.0, "2.", "Solve for x:   7x − 4 = 2x + 11");
+            ask(&mut l, 72.0, 862.0, "3.", "Solve for y:   y/4 + 3 = 9");
+            ask(&mut l, 72.0, 1162.0, "4.", "A taxi costs $4 plus $2.50 for each mile. One ride");
+            l.push(print(120.0, 1200.0, 28.0, "cost $19. How many miles long was the ride?"));
+            l.push(print(512.0, 1462.0, 17.0, "Page 1 of 2"));
+        }
+        1 => {
+            ask(&mut l, 72.0, 120.0, "5.", "5 − 2x = 17");
+            ask(&mut l, 600.0, 120.0, "6.", "4(x + 1) = 2x − 6");
+            ask(&mut l, 72.0, 480.0, "7.", "x/3 + 2 = 7");
+            ask(&mut l, 600.0, 480.0, "8.", "9 − x = 3x + 1");
+            ask(&mut l, 72.0, 840.0, "9.", "Write an equation for the line through (0, 2) and (3, 8).");
+            l.push(print(120.0, 1330.0, 28.0, "y ="));
+            rules.push(rect(176.0, 1332.0, 420.0, 2.0));
+            l.push(print(512.0, 1462.0, 17.0, "Page 2 of 2"));
+        }
+        _ => return None,
+    }
+    Some((l, rules))
+}
+
+/// The questions on the sample worksheet, as page 1 then page 2 boxes.
+const SHEET: [[f32; 5]; 9] = [
+    [0.0, 59.0, 228.0, 1021.0, 290.0],
+    [0.0, 59.0, 528.0, 1021.0, 289.0],
+    [0.0, 59.0, 827.0, 1021.0, 288.0],
+    [0.0, 59.0, 1125.0, 1021.0, 310.0],
+    [1.0, 59.0, 86.0, 522.0, 349.0],
+    [1.0, 587.0, 85.0, 493.0, 351.0],
+    [1.0, 59.0, 445.0, 522.0, 350.0],
+    [1.0, 587.0, 446.0, 493.0, 349.0],
+    [1.0, 59.0, 805.0, 1021.0, 631.0],
+];
+
+pub fn worksheet() -> Note {
+    let mut d = Draft::new(7, "Linear equations worksheet", COBALT, Some(MATH)).paper(Template::Blank, 0);
+    d.0.pages = (0..2).map(|k| Page { back: Some(BUILT_IN + k), starred: false }).collect();
+    for [p, x, y, w, h] in SHEET {
+        d.0.questions.push(Question { frame: rect(x, y + p * STRIDE, w, h), alive: true, script: None });
+    }
+    let mut n = d.hand("3x = 15", 150.0, 350.0, 40.0, INK).hand("x = 5", 150.0, 430.0, 40.0, INK).0;
+    (n.edited, n.starred) = (now(), true);
+    n
+}
+
 const MATH: Id = 10;
 const PHYSICS: Id = 11;
 const PERSONAL: Id = 12;
@@ -239,7 +310,7 @@ const PERSONAL: Id = 12;
 pub fn samples() -> (Shelf, Vec<Note>) {
     let folder = |id, name: &str, color| Folder { id, name: name.into(), color, parent: None };
     let folders = vec![folder(MATH, "Math", COBALT), folder(PHYSICS, "Physics", AMBER), folder(PERSONAL, "Personal", PINK)];
-    let mut notes = vec![equations(), derivatives(), circle(), forces(), week(), cells()];
+    let mut notes = vec![equations(), derivatives(), circle(), forces(), week(), cells(), worksheet()];
     notes[1].pages.push(Page::default());
     (Shelf { folders, next: 20, ..Shelf::default() }, notes)
 }

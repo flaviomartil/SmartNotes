@@ -260,6 +260,7 @@ impl App {
                 }
                 if self.can.camera {
                     v.push(row(CAMERA, "Take a photo", Hit::Camera));
+                    v.push(row(CAMERA, "Scan a worksheet page", Hit::Scan));
                 }
                 if self.can.pdfs {
                     v.push(row(NOTE, "PDF", Hit::Pdf));
@@ -400,6 +401,17 @@ impl App {
                     v.push(row(EXPORT, "Open a PDF", Hit::ImportPdf));
                 }
                 self.rows(v, self.w, HEAD);
+            }
+            Menu::New => {
+                let mut v = vec![row(PEN, "Blank note", Hit::BlankNote)];
+                if self.can.pdfs {
+                    v.push(row(NOTE, "Open a worksheet (PDF)", Hit::ImportPdf));
+                }
+                if self.can.camera {
+                    v.push(row(CAMERA, "Scan a worksheet", Hit::Scan));
+                }
+                let h = v.len() as f32 * 50.0 + 16.0;
+                self.rows(v, self.w - 36.0, self.h - 112.0 - h);
             }
             Menu::Bin => self.rows(vec![row(TRASH, "Empty Trash", Hit::Sure(Sure::EmptyTrash))], self.w, HEAD),
             Menu::Page(p) => {
@@ -556,12 +568,16 @@ impl App {
         let n = &self.notes[i];
         let qs: Vec<(usize, usize, State)> = n.alive().map(|q| (q, n.number(q), n.state(q))).collect();
         let mut v = vec![Row { on: self.tool == Tool::Question, ..row(FRAME, "Box a question", Hit::Tool(Tool::Question)) }];
+        if n.pages.iter().any(|p| p.back.is_some()) {
+            v.push(row(SPARK, "Find questions on the pages", Hit::FindQuestions));
+        }
         for &(q, k, s) in qs.iter().take(6) {
             let what = match s {
                 State::Right => "solved",
                 State::Wrong => "has a mistake",
                 State::Reading => "started",
-                State::Unread => "not checked",
+                State::Unread if n.answered(q) => "answered",
+                State::Unread => "not started",
             };
             v.push(Row { color: Some(self.mark(s)), ..row(if s == State::Right { CHECK } else { SEARCH }, &format!("Question {k}: {what}"), Hit::Question(q)) });
         }

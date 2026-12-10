@@ -2,7 +2,7 @@
 use crate::app::{App, Field, Hit, Screen, HINT, RUB_SIZES, SIZES};
 use crate::draw::{rect, Camera, Face, Layer, Pattern, Rect, Shape as Mark, Text};
 use crate::icons::{icon, CHECK, LOCK};
-use crate::model::{page_rect, Body, Item, Look, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
+use crate::model::{page_at, page_rect, Body, Item, Look, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
 use crate::shapes;
 use crate::theme::*;
 use crate::tools::{Gap, Live};
@@ -328,7 +328,10 @@ impl App {
         let lines = n.lines(q);
         let number = n.number(q).to_string();
         let fade = self.fade(Some(q));
+        // On a printed page the print matters most: a light box, its number out of the way.
+        let printed = n.pages.get(page_at(n.questions[q].frame.y)).is_some_and(|p| p.back.is_some());
         let black = seen(INK, paper);
+        let edge = if printed { mix(black, PAPER, 0.62) } else { black };
         let tone = |c: Rgba| mix(c, paper, fade);
         let moved = |i: usize| match self.hint {
             Some((hq, hl)) if hinted && hq == q && i > hl => gap.by,
@@ -355,9 +358,9 @@ impl App {
             }
             l.path(&[[r, y + o], [r + o, y + o], [r + o, b + o], [x + o, b + o], [x + o, b]], side, tone(black));
         }
-        l.fill(rect(x, y, f.w, side), tone(black));
-        l.fill(rect(x, b - side, f.w, side), tone(black));
-        l.fill(rect(r - side, y, side, f.h), tone(black));
+        l.fill(rect(x, y, f.w, side), tone(edge));
+        l.fill(rect(x, b - side, f.w, side), tone(edge));
+        l.fill(rect(r - side, y, side, f.h), tone(edge));
 
         // The left edge is the result: one stretch per line of work.
         let mut at = y;
@@ -367,7 +370,7 @@ impl App {
             let end = lines.get(i + 1).map_or(line.bottom + 16.0, |m| (line.bottom + m.top) / 2.0) + moved(i);
             let end = end.min(b);
             if top > at {
-                l.fill(rect(x, at, side, top - at), tone(black));
+                l.fill(rect(x, at, side, top - at), tone(edge));
             }
             let c = colors[i];
             if line.state == State::Wrong {
@@ -384,7 +387,7 @@ impl App {
             at = end;
         }
         if b > at {
-            l.fill(rect(x, at, side, b - at), tone(black));
+            l.fill(rect(x, at, side, b - at), tone(edge));
         }
 
         // Solved: the box closes in green.
@@ -405,9 +408,10 @@ impl App {
             leg(f.w, &mut |d| l.fill(rect(r - d, y, d, w), g));
         }
 
-        let tab = rect(x, y, 54.0, 40.0);
-        l.fill(tab, tone(mix(black, good, close)));
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 20.0, x + 27.0, y + 27.0, if close > 0.5 { PAPER } else { paper }, &number);
+        let tab = if printed { rect(r - 46.0, y, 46.0, 34.0) } else { rect(x, y, 54.0, 40.0) };
+        l.fill(tab, tone(mix(if printed { mix(black, PAPER, 0.25) } else { black }, good, close)));
+        let size = if printed { 17.0 } else { 20.0 };
+        l.text_mid(&mut self.scene.text, Face::SemiBold, size, tab.x + tab.w / 2.0, y + tab.h / 2.0 + size * 0.35, if close > 0.5 { PAPER } else { paper }, &number);
 
         if chrome > 0.5 && !self.reading {
             let c: Camera = self.camera;
@@ -458,11 +462,15 @@ impl App {
             let mut l = Layer::default();
             l.clear(1.0, false);
             let pt = |x: f32, y: f32| [x * k, (y - top) * k];
-            for q in n.alive().map(|q| n.questions[q].frame) {
+            for k in n.alive() {
+                let q = n.questions[k].frame;
                 let c = pt(q.x, q.y);
                 let d = pt(q.right(), q.bottom());
                 l.path(&[c, [d[0], c[1]], d, [c[0], d[1]], c], 1.0, seen(INK, paper));
-                l.path(&[c, [c[0], d[1]]], 2.0, OK);
+                // Green only once a checker says it's solved.
+                if n.solved(k) {
+                    l.path(&[c, [c[0], d[1]]], 2.0, OK);
+                }
             }
             let mut items: Vec<&Item> = n.live_items().filter(|s| s.bounds.bottom() > top && s.bounds.y < top + PAGE_H).collect();
             // Highlighter goes underneath.

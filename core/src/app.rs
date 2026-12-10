@@ -148,6 +148,8 @@ pub enum Menu {
     Share,
     Info(usize),
     Ai,
+    /// What the new note button can make.
+    New,
 }
 
 /// Something worth asking about first.
@@ -207,6 +209,10 @@ pub enum Hit {
     Unpack,
     ResetSettings,
     PlayDemo,
+    FindQuestions,
+    /// Photograph a worksheet page.
+    Scan,
+    BlankNote,
     /// Question `.1` of note `.0`.
     GoQuestion(usize, usize),
     // Editor
@@ -475,6 +481,8 @@ pub struct App {
     pub menu_at: [f32; 2],
     pub(crate) typing: Option<Typing>,
     pub(crate) toast: Option<(String, f64)>,
+    /// The photo being taken of a worksheet page.
+    scanning: Option<Id>,
     hits: Vec<(Area, Hit)>,
     pub(crate) now: f64,
     pub(crate) camera: Camera,
@@ -562,6 +570,7 @@ impl App {
             menu_at: [0.0; 2],
             typing: None,
             toast: None,
+            scanning: None,
             hits: Vec::new(),
             now: 0.0,
             camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 },
@@ -1162,7 +1171,12 @@ impl App {
             Hit::LockNote(i) => self.lock_note(i),
             Hit::ImportPdf => self.ask_pdf(),
             Hit::Sure(s) => self.sure = Some(s),
-            Hit::New => self.new_note(),
+            Hit::New if self.can.pdfs || self.can.camera => self.menu = Some(Menu::New),
+            Hit::New | Hit::BlankNote => self.new_note(),
+            Hit::Scan => {
+                self.new_note();
+                self.scan();
+            }
             Hit::Select(i) => self.picked = Some(vec![i]),
             Hit::DoneSelecting => self.picked = None,
             Hit::StarPicked => {
@@ -1316,6 +1330,19 @@ impl App {
             Hit::Undo => self.undo(),
             Hit::Redo => self.redo(),
             Hit::Replay => self.replay(),
+            Hit::FindQuestions => {
+                let old = self.notes[i].keep();
+                let found = self.box_questions(i, 0);
+                if found > 0 {
+                    self.notes[i].changed_since(old);
+                    self.ink_changed();
+                }
+                self.say(&match found {
+                    0 => "No new questions found".to_string(),
+                    1 => "Boxed 1 question".to_string(),
+                    k => format!("Boxed {k} questions"),
+                });
+            }
             Hit::Question(q) if self.tool == Tool::Eraser && self.focus.is_none() => {
                 self.notes[i].unframe(q);
                 self.ink_changed();
@@ -1388,6 +1415,7 @@ impl App {
                 self.asks.push(Ask::Camera(id));
             }
             Hit::Pdf => self.ask_pdf(),
+            Hit::Scan => self.scan(),
             Hit::Export | Hit::Share | Hit::Print | Hit::SavePicture => self.export(i, h),
             Hit::Record => {
                 self.stop_playing();
@@ -1793,7 +1821,23 @@ impl App {
     }
 
     /// A picture the person chose is now in the notes folder.
+    fn scan(&mut self) {
+        let id = self.new_id();
+        self.scanning = Some(id);
+        self.asks.push(Ask::Camera(id));
+    }
+
     pub fn picture_ready(&mut self, id: Id) {
+        if self.scanning == Some(id) {
+            // A photo of a worksheet becomes a page of its own.
+            self.scanning = None;
+            let Some(dir) = self.store.clone() else { return };
+            let Some(b) = store::picture(&dir, id) else { return self.say("That photo won't open") };
+            if store::save_picture(&dir, id, &store::on_page(&b)).is_err() {
+                return self.say("That photo won't open");
+            }
+            return self.pdf_ready(id, 1, "");
+        }
         let Some((w, h)) = self.store.as_deref().and_then(|d| store::picture_size(d, id)) else { return };
         let [cx, cy] = self.camera.to_world(self.w / 2.0, self.h / 2.0);
         let k = (520.0 / w as f32).min(520.0 / h as f32);
@@ -1828,8 +1872,46 @@ impl App {
         if blank && fresh && !name.is_empty() {
             n.name = name.into();
         }
+        // Part of the same undo step as the pages.
+        let found = if self.shelf.prefs.find { self.box_questions(i, from) } else { 0 };
         self.ink_changed();
         self.go_page(from);
+        match found {
+            0 => {}
+            1 => self.say("Boxed 1 question"),
+            k => self.say(&format!("Boxed {k} questions")),
+        }
+    }
+
+    /// The picture behind a page or in a note.
+    pub(crate) fn picture(&self, id: Id) -> Option<store::Bitmap> {
+        if id >= demo::BUILT_IN {
+            return demo::built_in(id);
+        }
+        store::picture(self.store.as_deref()?, id)
+    }
+
+    /// Boxes the questions printed on note `i`'s pages, from page `from` on.
+    /// Makes no undo step.
+    fn box_questions(&mut self, i: usize, from: usize) -> usize {
+        let mut made = 0;
+        for k in from..self.notes[i].pages.len() {
+            let Some(b) = self.notes[i].pages[k].back.and_then(|id| self.picture(id)) else { continue };
+            let found = crate::find::questions(&b, k == from);
+            made += self.notes[i].box_found(k, &found);
+        }
+        if made > 0 {
+            self.focus = None;
+        }
+        made
+    }
+
+    /// Another app handed over a PDF. It comes in as a new worksheet; the
+    /// shell answers the `Ask::Pdf` with that file rather than asking.
+    pub fn worksheet_in(&mut self) {
+        self.menu = None;
+        self.go_home();
+        self.ask_pdf();
     }
 
     fn ask_pdf(&mut self) {

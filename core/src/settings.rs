@@ -74,6 +74,8 @@ pub struct Prefs {
     pub party: bool,
     /// Typed sums show what they come to.
     pub sums: bool,
+    /// A new worksheet gets its questions boxed.
+    pub find: bool,
     pub pens: Vec<Saved>,
     /// Colours mixed lately.
     pub inks: Vec<Rgba>,
@@ -101,6 +103,7 @@ impl Default for Prefs {
             safe: false,
             party: true,
             sums: true,
+            find: true,
             pens: Vec::new(),
             inks: Vec::new(),
         }
@@ -128,6 +131,7 @@ pub enum Set {
     Safe,
     Party,
     Sums,
+    Find,
     Finger,
     /// Sort the other way round.
     Flipped,
@@ -215,6 +219,7 @@ impl App {
             Set::Safe => p.safe,
             Set::Party => p.party,
             Set::Sums => p.sums,
+            Set::Find => p.find,
             Set::Finger => self.shelf.kit.finger,
             Set::Flipped => self.shelf.flipped,
             _ => false,
@@ -243,6 +248,7 @@ impl App {
             Set::Safe => p.safe ^= true,
             Set::Party => p.party ^= true,
             Set::Sums => p.sums ^= true,
+            Set::Find => p.find ^= true,
             Set::Finger => self.shelf.kit.finger ^= true,
             Set::Flipped => self.shelf.flipped ^= true,
             Set::Sort(s) => self.shelf.sort = s,

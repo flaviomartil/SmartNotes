@@ -126,7 +126,8 @@ pub fn save_note(dir: &Path, n: &Note) -> io::Result<()> {
 fn pictures(n: &Note) -> Vec<Id> {
     use crate::model::Body;
     let on = n.items.iter().filter_map(|i| if let Body::Picture(id) = i.body { Some(id) } else { None });
-    n.pages.iter().filter_map(|p| p.back).chain(on).collect()
+    // Built-in pages have no file and keep their number.
+    n.pages.iter().filter_map(|p| p.back).chain(on).filter(|&id| id < crate::demo::BUILT_IN).collect()
 }
 
 fn clip(dir: &Path, id: Id) -> PathBuf {
@@ -384,6 +385,9 @@ impl Bitmap {
 }
 
 pub fn picture(dir: &Path, id: Id) -> Option<Bitmap> {
+    if id >= crate::demo::BUILT_IN {
+        return crate::demo::built_in(id);
+    }
     let mut d = png::Decoder::new(io::BufReader::new(fs::File::open(asset(dir, id)).ok()?));
     d.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
     let mut r = d.read_info().ok()?;
@@ -400,7 +404,40 @@ pub fn picture(dir: &Path, id: Id) -> Option<Bitmap> {
     Some(Bitmap { w: info.width, h: info.height, rgba })
 }
 
+/// Keeps a picture as asset `id`.
+pub fn save_picture(dir: &Path, id: Id, b: &Bitmap) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    let mut e = png::Encoder::new(&mut bytes, b.w, b.h);
+    e.set_color(png::ColorType::Rgba);
+    e.write_header().and_then(|mut w| w.write_image_data(&b.rgba)).map_err(io::Error::other)?;
+    write(&asset(dir, id), &bytes)
+}
+
+/// A photo of a page laid on a white page, as big as it fits without stretching.
+pub fn on_page(b: &Bitmap) -> Bitmap {
+    let (pw, ph) = crate::print::PAGE_PX;
+    let k = (pw as f32 / b.w as f32).min(ph as f32 / b.h as f32);
+    let (w, h) = ((b.w as f32 * k) as u32, (b.h as f32 * k) as u32);
+    let (ox, oy) = ((pw - w) / 2, (ph - h) / 2);
+    let mut rgba = vec![255u8; (pw * ph * 4) as usize];
+    for y in 0..h {
+        let sy = ((y as f32 / k) as u32).min(b.h - 1);
+        for x in 0..w {
+            let sx = ((x as f32 / k) as u32).min(b.w - 1);
+            let (s, d) = (((sy * b.w + sx) * 4) as usize, (((y + oy) * pw + x + ox) * 4) as usize);
+            let a = b.rgba[s + 3] as u32;
+            for c in 0..3 {
+                rgba[d + c] = (b.rgba[s + c] as u32 * a / 255 + 255 - a) as u8;
+            }
+        }
+    }
+    Bitmap { w: pw, h: ph, rgba }
+}
+
 pub fn picture_size(dir: &Path, id: Id) -> Option<(u32, u32)> {
+    if id >= crate::demo::BUILT_IN {
+        return Some(crate::print::PAGE_PX);
+    }
     let r = png::Decoder::new(io::BufReader::new(fs::File::open(asset(dir, id)).ok()?)).read_info().ok()?;
     Some((r.info().width, r.info().height))
 }

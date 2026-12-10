@@ -132,7 +132,22 @@ impl App {
         let note = &self.notes[id];
         let name = note.name.clone();
         let qs: Vec<_> = note.alive().map(|q| (q, note.state(q), note.questions[q].script.is_some())).collect();
-        let marks: Vec<_> = qs.iter().map(|&(_, state, read)| if read && state != State::Unread { self.mark(state) } else { IDLE }).collect();
+        // Checked: its mark. Written in but not checked: grey. Nothing yet: no bar.
+        let marks: Vec<Option<Rgba>> = qs
+            .iter()
+            .map(|&(q, state, read)| match () {
+                _ if read && state != State::Unread => Some(self.mark(state)),
+                _ if note.answered(q) => Some(IDLE),
+                _ => None,
+            })
+            .collect();
+        // The question you're on, or the one in the middle of the screen.
+        let [mx, my] = self.camera.to_world(w / 2.0, self.h / 2.0);
+        let near = |q: usize| {
+            let f = note.questions[q].frame;
+            (f.x + f.w / 2.0 - mx).abs() * 0.3 + if my < f.y { f.y - my } else if my > f.bottom() { my - f.bottom() } else { 0.0 }
+        };
+        let seen = qs.iter().position(|&(q, ..)| Some(q) == self.focus).or_else(|| (0..qs.len()).min_by(|&a, &b| near(qs[a].0).total_cmp(&near(qs[b].0))));
         let (reading, panel, menu, focus) = (self.reading, self.panel, self.menu, self.focus);
 
         // From the right: more, read, pages, questions, insert.
@@ -159,15 +174,18 @@ impl App {
         // The questions, as far as there's room.
         let left = if one_row { tools_end } else { 220.0 };
         let room = ((x - 16.0 - left) / 42.0).max(0.0) as usize;
-        let first = qs.len().saturating_sub(room);
+        // Those around where you are, when they don't all fit.
+        let first = seen.unwrap_or(0).saturating_sub(room / 2).min(qs.len().saturating_sub(room));
+        let shown = qs.len().min(first + room);
         let t = &mut self.scene.text;
         let mut end = x;
-        for (k, (q, _, _)) in qs.iter().enumerate().skip(first) {
-            let b = rect(x - 8.0 - (qs.len() - k) as f32 * 42.0, y + 15.0, 34.0, 34.0);
+        for (k, (q, _, _)) in qs.iter().enumerate().take(shown).skip(first) {
+            let b = rect(x - 8.0 - (shown - k) as f32 * 42.0, y + 15.0, 34.0, 34.0);
             let here = focus == Some(*q);
-            let c = marks[k];
             l.round(b, 9.0, EDGE, if here { LIME } else { CARD }, TEXT);
-            l.round(rect(b.x + 6.0, b.bottom() - 9.0, 22.0, 4.0), 2.0, 0.0, c, c);
+            if let Some(c) = marks[k] {
+                l.round(rect(b.x + 6.0, b.bottom() - 9.0, 22.0, 4.0), 2.0, 0.0, c, c);
+            }
             l.text_mid(t, Face::SemiBold, 15.0, b.x + 17.0, b.y + 20.0, on_lime(here), &(k + 1).to_string());
             spots.push((b.grow(4.0), Hit::Question(*q)));
             end = end.min(b.x);
