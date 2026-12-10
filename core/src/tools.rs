@@ -1,0 +1,537 @@
+//! What the pen does with each tool.
+use crate::app::*;
+use crate::draw::{rect, Face, Rect};
+use crate::model::{Body, Item, Nib, Note, Point, Undo, PAGE_W, STRIDE};
+use crate::shapes::{self, Shape};
+use crate::theme::Rgba;
+
+pub(crate) enum Live {
+    Draw {
+        points: Vec<Point>,
+        nib: Nib,
+        color: Rgba,
+        /// Vertical move caused by an open hint.
+        dy: f32,
+        /// Where and since when the pen has been resting.
+        still: (f32, f32, f64),
+        /// Already turned into a shape by holding still.
+        held: bool,
+    },
+    Shape { from: [f32; 2], to: [f32; 2] },
+    Erase { gone: Vec<usize>, made: Vec<usize>, at: [f32; 2] },
+    Loop(Vec<[f32; 2]>),
+    /// Dragging or resizing what's selected.
+    Grab { from: [f32; 2], scale: bool, before: Vec<(usize, Item)> },
+    Words { from: [f32; 2] },
+    Frame { from: [f32; 2], to: [f32; 2] },
+}
+
+impl Live {
+    pub fn replay(points: Vec<Point>) -> Live {
+        Live::Draw { points, nib: Nib::Ball, color: crate::theme::INK, dy: 0.0, still: (0.0, 0.0, 0.0), held: true }
+    }
+}
+
+pub(crate) struct Selection {
+    pub ids: Vec<usize>,
+    pub bounds: Rect,
+}
+
+/// Opening a hint spreads the page apart below that line.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Gap {
+    pub q: Option<usize>,
+    pub cut: f32,
+    pub by: f32,
+    frame: Rect,
+    push: f32,
+}
+
+impl Gap {
+    pub fn open(n: &Note, q: usize, l: usize, by: f32) -> Gap {
+        let lines = n.lines(q);
+        let Some(line) = lines.get(l) else { return Gap::default() };
+        let frame = n.questions[q].frame;
+        let next = n
+            .alive()
+            .map(|o| n.questions[o].frame)
+            .filter(|g| g.y >= frame.bottom() && g.x < frame.right() && frame.x < g.right())
+            .map(|g| g.y)
+            .fold(f32::MAX, f32::min);
+        let push = (frame.bottom() + by + 28.0 - next).max(0.0);
+        let cut = lines.get(l + 1).map_or(line.bottom + 16.0, |m| (line.bottom + m.top) / 2.0);
+        Gap { q: Some(q), cut, by, frame, push }
+    }
+    /// How far down something moves while the hint is open.
+    pub fn shift(&self, q: Option<usize>, x: f32, y: f32) -> f32 {
+        match self.q {
+            None => 0.0,
+            Some(_) if q == self.q => if y > self.cut { self.by } else { 0.0 },
+            _ if y >= self.frame.bottom() && x < self.frame.right() && x >= self.frame.x => self.push,
+            _ => 0.0,
+        }
+    }
+    /// Undoes `shift` for a touch. None inside the gap itself.
+    fn unshift(&self, note: &Note, x: f32, y: f32) -> Option<f32> {
+        if self.q.is_none() {
+            return Some(0.0);
+        }
+        let mut f = self.frame;
+        f.h += self.by;
+        if !f.has(x, y) {
+            return Some(self.shift(note.at(x, y - self.push), x, y - self.push));
+        }
+        match () {
+            _ if y <= self.cut => Some(0.0),
+            _ if y < self.cut + self.by => None,
+            _ => Some(self.by),
+        }
+    }
+}
+
+/// How wide a nib draws here, given pen pressure and direction.
+fn width(nib: Nib, size: f32, pressure: f32, dir: [f32; 2]) -> f32 {
+    let p = pressure.clamp(0.0, 1.0);
+    match nib {
+        Nib::Ball => size * (0.8 + 0.4 * p),
+        Nib::Fountain => size * (0.35 + 1.35 * p),
+        // A flat nib held at 45 degrees.
+        Nib::Brush => {
+            let l = dir[0].hypot(dir[1]);
+            let across = if l < 1e-3 { 0.6 } else { ((dir[0] + dir[1]) / l * std::f32::consts::FRAC_1_SQRT_2).abs() };
+            size * (0.35 + 1.5 * across) * (0.6 + 0.8 * p)
+        }
+        Nib::Pencil => size * (0.7 + 0.8 * p),
+        Nib::Marker => size,
+    }
+}
+
+impl App {
+    pub(crate) fn begin(&mut self, p: &Pointer) {
+        let [x, y] = self.camera.to_world(p.x, p.y);
+        let kit = self.shelf.kit;
+        let tool = if p.kind == Kind::Eraser { Tool::Eraser } else { self.tool };
+        if tool != Tool::Lasso {
+            self.selection = None;
+        }
+        let ink = |app: &App, nib: Nib, color: Rgba, size: f32| {
+            let dy = app.note().and_then(|n| app.gap().unshift(n, x, y))?;
+            let r = width(nib, size, p.pressure, [0.0, 0.0]);
+            Some(Live::Draw { points: vec![Point { x, y, r }], nib, color, dy, still: (p.x, p.y, app.now), held: false })
+        };
+        let pen = SIZES[kit.sizes[kit.nib as usize % 4] as usize];
+        let live = match tool {
+            Tool::Pen => ink(self, kit.nib, kit.color, pen),
+            Tool::Marker => ink(self, Nib::Marker, kit.marker, MARKER_SIZES[kit.marker_size as usize]),
+            Tool::Shape if kit.shape == Shape::Any => ink(self, Nib::Ball, kit.color, pen),
+            Tool::Shape => Some(Live::Shape { from: [x, y], to: [x, y] }),
+            Tool::Eraser => Some(Live::Erase { gone: Vec::new(), made: Vec::new(), at: [x, y] }),
+            Tool::Lasso => self.grab(p),
+            Tool::Words => Some(Live::Words { from: [p.x, p.y] }),
+            Tool::Question => Some(Live::Frame { from: [x, y], to: [x, y] }),
+        };
+        let Some(live) = live else { return };
+        let grab = matches!(live, Live::Grab { .. } | Live::Words { .. });
+        self.live = Some((p.id, live));
+        if !grab {
+            self.chrome_at = None;
+            self.chrome.go(0.0, self.now, 0.16);
+        }
+        if tool == Tool::Eraser {
+            self.extend(p);
+        }
+    }
+
+    /// Takes hold of the selection, or starts a new loop.
+    fn grab(&mut self, p: &Pointer) -> Option<Live> {
+        let [x, y] = self.camera.to_world(p.x, p.y);
+        if let Some(s) = self.selection.as_ref().filter(|_| self.on_selection(p.x, p.y)) {
+            let n = self.note()?;
+            let before = s.ids.iter().map(|&i| (i, n.items[i].clone())).collect();
+            return Some(Live::Grab { from: [x, y], scale: self.on_corner(p.x, p.y), before });
+        }
+        self.selection = None;
+        Some(Live::Loop(vec![[x, y]]))
+    }
+
+    /// On the corner that resizes the selection.
+    fn on_corner(&self, x: f32, y: f32) -> bool {
+        self.selection.as_ref().is_some_and(|s| {
+            let b = self.camera.to_screen(s.bounds.grow(10.0));
+            (x - b.right()).hypot(y - b.bottom()) < 30.0
+        })
+    }
+
+    pub(crate) fn on_selection(&self, x: f32, y: f32) -> bool {
+        self.on_corner(x, y) || self.selection.as_ref().is_some_and(|s| self.camera.to_screen(s.bounds.grow(16.0)).has(x, y))
+    }
+
+    pub(crate) fn extend(&mut self, p: &Pointer) {
+        let [x, y] = self.camera.to_world(p.x, p.y);
+        let (gap, kit, now) = (self.gap(), self.shelf.kit, self.now);
+        self.dirty = true;
+        let Some((_, live)) = &mut self.live else { return };
+        match live {
+            Live::Draw { points, nib, still, held, .. } => {
+                if (p.x - still.0).hypot(p.y - still.1) > 3.5 {
+                    *still = (p.x, p.y, now);
+                }
+                if *held {
+                    return;
+                }
+                let q = points[points.len() - 1];
+                let d = [x - q.x, y - q.y];
+                if d[0].hypot(d[1]) <= 0.35 {
+                    return;
+                }
+                let size = match *nib {
+                    Nib::Marker => MARKER_SIZES[kit.marker_size as usize],
+                    n => SIZES[kit.sizes[n as usize] as usize],
+                };
+                let pressure = if p.kind == Kind::Mouse { 0.5 } else { p.pressure };
+                let r = width(*nib, size, pressure, d);
+                if *nib == Nib::Marker && kit.straight {
+                    points.truncate(1);
+                    // Nearly level is level.
+                    let y = if (y - points[0].y).abs() < (x - points[0].x).abs() * 0.12 { points[0].y } else { y };
+                    points.push(Point { x, y, r });
+                } else {
+                    // Sudden changes in pressure would show as bumps.
+                    points.push(Point { x, y, r: q.r + (r - q.r) * 0.4 });
+                }
+            }
+            Live::Shape { to, .. } | Live::Frame { to, .. } => *to = [x, y],
+            Live::Loop(path) => path.push([x, y]),
+            Live::Words { .. } => {}
+            Live::Grab { from, scale, before } => {
+                let (from, scale) = (*from, *scale);
+                let moved: Vec<(usize, Item)> = {
+                    let mut b = before[0].1.bounds;
+                    before.iter().for_each(|i| b = b.union(&i.1.bounds));
+                    let k = ((x - b.x).hypot(y - b.y) / (from[0] - b.x).hypot(from[1] - b.y).max(1.0)).clamp(0.1, 8.0);
+                    before
+                        .iter()
+                        .map(|(i, item)| {
+                            let mut item = item.clone();
+                            if scale { item.scale(k, b.x, b.y) } else { item.shift(x - from[0], y - from[1]) }
+                            (*i, item)
+                        })
+                        .collect()
+                };
+                let ids = moved.iter().map(|m| m.0).collect();
+                if let Some(n) = self.note_mut() {
+                    moved.into_iter().for_each(|(i, item)| n.items[i] = item);
+                }
+                self.ink_stale = true;
+                self.select(ids);
+            }
+            Live::Erase { at, .. } => {
+                // Fast strokes skip; cover the ground in between.
+                let was = std::mem::replace(at, [x, y]);
+                let steps = ((was[0] - x).hypot(was[1] - y) / 6.0).ceil().clamp(1.0, 40.0) as usize;
+                let mut hit = false;
+                for k in 1..=steps {
+                    let t = k as f32 / steps as f32;
+                    hit |= self.rub_at(was[0] + (x - was[0]) * t, was[1] + (y - was[1]) * t, gap);
+                }
+                if hit {
+                    self.ink_changed();
+                }
+            }
+        }
+    }
+
+    fn rub_at(&mut self, x: f32, y: f32, gap: Gap) -> bool {
+        let (kit, zoom) = (self.shelf.kit, self.camera.zoom);
+        let Screen::Note(i) = self.screen else { return false };
+        let Some((_, Live::Erase { gone, made, .. })) = &mut self.live else { return false };
+        let reach = RUB_SIZES[kit.rub_size as usize] / zoom.max(0.5) * if kit.rub { 1.0 } else { 0.6 };
+        let n = &mut self.notes[i];
+        let mut hit = false;
+        for k in 0..n.items.len() {
+            let s = &n.items[k];
+            let Body::Ink { points, nib, color } = &s.body else { continue };
+            let [mx, my] = s.middle();
+            let y = y - gap.shift(s.question, mx, my);
+            if !s.alive || !s.touches(x, y, reach) {
+                continue;
+            }
+            let pieces = if kit.rub {
+                match shapes::rub(points, x, y, reach) {
+                    Some(v) => v.into_iter().map(|p| Item { question: s.question, reading: s.reading, ..Item::ink(p, *nib, *color) }).collect(),
+                    None => continue,
+                }
+            } else {
+                Vec::new()
+            };
+            n.items[k].alive = false;
+            hit = true;
+            match made.iter().position(|&m| m == k) {
+                Some(at) => {
+                    made.remove(at);
+                }
+                None => gone.push(k),
+            }
+            for piece in pieces {
+                made.push(n.items.len());
+                n.items.push(piece);
+            }
+        }
+        hit
+    }
+
+    /// Holding the pen still at the end of a stroke tidies it into a shape.
+    pub(crate) fn hold_shape(&mut self, after: f64) {
+        let now = self.now;
+        if let Some((_, Live::Draw { points, still, held, nib, .. })) = &mut self.live {
+            if !*held && *nib != Nib::Marker && now >= still.2 + after {
+                if let Some(s) = shapes::tidy(points) {
+                    *points = s;
+                    *held = true;
+                } else {
+                    still.2 = f64::INFINITY;
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Drops whatever the pen was doing.
+    pub(crate) fn cancel(&mut self) {
+        let Some((_, live)) = self.live.take() else { return };
+        self.chrome_at = Some(self.now);
+        if let Some(n) = self.note_mut() {
+            match live {
+                Live::Erase { gone, made, .. } => {
+                    gone.iter().for_each(|&i| n.items[i].alive = true);
+                    made.iter().for_each(|&i| n.items[i].alive = false);
+                }
+                Live::Grab { before, .. } => before.into_iter().for_each(|(i, b)| n.items[i] = b),
+                _ => {}
+            }
+        }
+        self.selection = None;
+        self.ink_changed();
+    }
+
+    pub(crate) fn end(&mut self) {
+        let Some((_, live)) = self.live.take() else { return };
+        self.chrome_at = Some(self.now + CHROME_BACK);
+        let (kit, tool) = (self.shelf.kit, self.tool);
+        let Some(n) = self.note_mut() else { return };
+        match live {
+            Live::Draw { mut points, nib, color, dy, .. } => {
+                if tool == Tool::Shape {
+                    points = shapes::tidy(&points).unwrap_or(points);
+                }
+                let mut s = Item::ink(points, nib, color);
+                s.shift(0.0, -dy);
+                n.add(s);
+                self.ink_changed();
+            }
+            Live::Shape { from, to } => {
+                if (from[0] - to[0]).hypot(from[1] - to[1]) > 8.0 {
+                    let r = SIZES[kit.sizes[kit.nib as usize % 4] as usize];
+                    let parts = shapes::stretch(kit.shape, from, to, r);
+                    let ids = parts.into_iter().map(|p| n.place(Item::ink(p, Nib::Ball, kit.color))).collect();
+                    n.record(Undo::Flip(ids));
+                    self.ink_changed();
+                }
+            }
+            Live::Erase { mut gone, made, .. } => {
+                gone.extend(made);
+                if !gone.is_empty() {
+                    n.record(Undo::Flip(gone));
+                    self.ink_changed();
+                }
+            }
+            Live::Grab { before, from: _, scale: _ } => {
+                if before.iter().any(|(i, b)| n.items[*i] != *b) {
+                    n.record(Undo::Swap(before));
+                    n.adopt();
+                    self.ink_changed();
+                }
+                self.chrome_at = None;
+            }
+            Live::Loop(path) => self.lasso(&path),
+            Live::Words { from } => {
+                self.chrome_at = None;
+                let [x, y] = self.camera.to_world(from[0], from[1]);
+                self.words_at(x, y);
+            }
+            Live::Frame { from, to } => {
+                n.frame(Self::framed(from, to));
+                self.ink_changed();
+            }
+        }
+    }
+
+    /// The box a Question drag makes. A bare tap makes a full-width one.
+    pub(crate) fn framed(a: [f32; 2], b: [f32; 2]) -> Rect {
+        let grid = |v: f32| (v / 12.0).round() * 12.0;
+        let top = (a[1].min(b[1]) / STRIDE).floor().max(0.0) * STRIDE + 24.0;
+        if (a[0] - b[0]).hypot(a[1] - b[1]) < 24.0 {
+            return rect(48.0, grid(a[1]).max(top), PAGE_W - 96.0, 240.0);
+        }
+        let x = grid(a[0].min(b[0]).clamp(24.0, PAGE_W - 220.0));
+        let y = grid(a[1].min(b[1])).max(top);
+        rect(x, y, grid((a[0] - b[0]).abs()).max(192.0).min(PAGE_W - 24.0 - x), grid((a[1] - b[1]).abs()).max(120.0))
+    }
+
+    // ---- selecting ----
+
+    pub(crate) fn lasso(&mut self, path: &[[f32; 2]]) {
+        let Some(n) = self.note() else { return };
+        let (first, last) = (path[0], path[path.len() - 1]);
+        let mut b = rect(first[0], first[1], 0.0, 0.0);
+        path.iter().for_each(|p| b = b.union(&rect(p[0], p[1], 0.0, 0.0)));
+        let alive = (0..n.items.len()).filter(|&i| n.items[i].alive);
+        let ids: Vec<usize> = if b.w.max(b.h) * self.camera.zoom < 10.0 {
+            // A tap takes the top thing under it.
+            alive.rev().find(|&i| n.items[i].touches(first[0], first[1], 10.0)).into_iter().collect()
+        } else {
+            let corners = [first, [last[0], first[1]], last, [first[0], last[1]]];
+            let ring: &[[f32; 2]] = if self.shelf.kit.lasso_box { &corners } else { path };
+            let inside = |x: f32, y: f32| {
+                (0..ring.len()).fold(false, |odd, i| {
+                    let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+                    odd ^ ((p[1] > y) != (q[1] > y) && x < (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]) + p[0])
+                })
+            };
+            alive
+                .filter(|&i| {
+                    let s = &n.items[i];
+                    let [x, y] = s.middle();
+                    match s.points() {
+                        [] => inside(x, y),
+                        p => p.iter().filter(|p| inside(p.x, p.y)).count() * 5 >= p.len() * 3,
+                    }
+                })
+                .collect()
+        };
+        self.chrome_at = Some(self.now);
+        self.select(ids);
+    }
+
+    pub(crate) fn select(&mut self, ids: Vec<usize>) {
+        self.dirty = true;
+        let Some(n) = self.note() else { return };
+        let mut b: Option<Rect> = None;
+        for &i in &ids {
+            let r = n.items[i].bounds;
+            b = Some(b.map_or(r, |b| b.union(&r)));
+        }
+        self.selection = b.map(|bounds| Selection { ids, bounds });
+    }
+
+    pub(crate) fn copy_selected(&mut self) {
+        let (Some(s), Some(n)) = (&self.selection, self.note()) else { return };
+        self.clipboard = s.ids.iter().map(|&i| Item { reading: None, question: None, ..n.items[i].clone() }).collect();
+    }
+
+    pub(crate) fn delete_selected(&mut self) {
+        let Some(s) = self.selection.take() else { return };
+        if let Some(n) = self.note_mut() {
+            s.ids.iter().for_each(|&i| n.items[i].alive = false);
+            n.record(Undo::Flip(s.ids));
+        }
+        self.ink_changed();
+    }
+
+    pub(crate) fn recolor(&mut self, c: Rgba) {
+        let Some(s) = &self.selection else { return };
+        let ids = s.ids.clone();
+        if let Some(n) = self.note_mut() {
+            let before = ids.iter().map(|&i| (i, n.items[i].clone())).collect();
+            ids.iter().for_each(|&i| n.items[i].recolor(c));
+            n.record(Undo::Swap(before));
+        }
+        self.ink_changed();
+    }
+
+    /// Puts the clipboard's middle at `at`, or moves it by `at`.
+    pub(crate) fn paste(&mut self, at: [f32; 2], by: bool) {
+        let Some(first) = self.clipboard.first() else { return };
+        let mut b = first.bounds;
+        self.clipboard.iter().for_each(|i| b = b.union(&i.bounds));
+        let (dx, dy) = if by { (at[0], at[1]) } else { (at[0] - b.x - b.w / 2.0, at[1] - b.y - b.h / 2.0) };
+        let items = self.clipboard.clone();
+        let Some(n) = self.note_mut() else { return };
+        let ids: Vec<usize> = items
+            .into_iter()
+            .map(|mut i| {
+                i.shift(dx, dy);
+                n.place(i)
+            })
+            .collect();
+        n.record(Undo::Flip(ids.clone()));
+        self.ink_changed();
+        self.tool = Tool::Lasso;
+        self.select(ids);
+    }
+
+    // ---- text boxes ----
+
+    /// Edits the text box here, or starts one.
+    pub(crate) fn words_at(&mut self, x: f32, y: f32) {
+        let kit = self.shelf.kit;
+        let size = WORD_SIZES[kit.words as usize];
+        let Some(n) = self.note_mut() else { return };
+        let old = (0..n.items.len()).rev().find(|&i| n.items[i].alive && matches!(n.items[i].body, Body::Words { .. }) && n.items[i].bounds.grow(8.0).has(x, y));
+        let (k, was) = match old {
+            Some(k) => (k, Some(Box::new(n.items[k].clone()))),
+            None => {
+                let x = x.clamp(16.0, PAGE_W - 160.0);
+                let bounds = rect(x, y - size * 0.7, (PAGE_W - 32.0 - x).min(560.0), size * 1.35);
+                let body = Body::Words { text: String::new(), size, color: kit.color, bold: kit.bold };
+                (n.place(Item::new(body, bounds)), None)
+            }
+        };
+        let Body::Words { text, .. } = &n.items[k].body else { return };
+        let text = text.clone();
+        let top = n.items[k].bounds.y;
+        self.type_into(Field::Words(k, was), text);
+        // Keep it clear of the on-screen keyboard.
+        let at = top * self.camera.zoom + self.camera.y;
+        if at > self.h * 0.42 {
+            self.camera.y -= at - self.h * 0.3;
+        }
+    }
+
+    pub(crate) fn set_words(&mut self, k: usize, new: String) {
+        let Screen::Note(i) = self.screen else { return };
+        let item = &mut self.notes[i].items[k];
+        if let Body::Words { text, size, bold, .. } = &mut item.body {
+            *text = new;
+            let face = if *bold { Face::SemiBold } else { Face::Regular };
+            item.bounds.h = self.scene.text.wrap(face, *size, text, item.bounds.w).len() as f32 * *size * 1.35;
+        }
+        self.touch(i);
+    }
+
+    /// Applies the tool's size, weight and colour to the box being edited.
+    pub(crate) fn style_words(&mut self) {
+        let kit = self.shelf.kit;
+        let Some(Typing { field: Field::Words(k, _), text }) = &self.typing else { return };
+        let (k, text) = (*k, text.clone());
+        if let Some(Body::Words { size, color, bold, .. }) = self.note_mut().map(|n| &mut n.items[k].body) {
+            (*size, *color, *bold) = (WORD_SIZES[kit.words as usize], kit.color, kit.bold);
+        }
+        self.set_words(k, text);
+    }
+
+    pub(crate) fn finish_words(&mut self, k: usize, was: Option<Box<Item>>, empty: bool) {
+        let Some(n) = self.note_mut() else { return };
+        match was {
+            None if empty => n.items[k].alive = false,
+            None => n.record(Undo::Flip(vec![k])),
+            Some(_) if empty => {
+                n.items[k].alive = false;
+                n.record(Undo::Flip(vec![k]));
+            }
+            Some(w) if *w != n.items[k] => n.record(Undo::Swap(vec![(k, *w)])),
+            Some(_) => return,
+        }
+        self.ink_changed();
+    }
+}

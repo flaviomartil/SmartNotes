@@ -2,26 +2,28 @@
 //! Everything here is made up: no real handwriting, and no real checker.
 use crate::draw::rect;
 use crate::hand::write;
-use crate::model::{Ink, Note, Question, Reading, Script, Stroke};
-use crate::theme::BLOCKS;
+use crate::model::{Body, Id, Item, Nib, Note, Page, Point, Question, Reading, Script, Template};
+use crate::shapes::{stretch, Shape};
+use crate::store::{now, Folder, Shelf};
+use crate::theme::*;
 
 const SIZE: f32 = 37.0;
 const STEP: f32 = 78.0;
 
 pub enum Step {
     Wait(f64),
-    Write(Stroke),
+    Write(Item),
     OpenHint(usize, usize),
     EraseWrong(usize),
 }
 
-fn strokes(text: &str, x: f32, y: f32, line: usize, wrong_at: Option<usize>) -> Vec<Stroke> {
+fn strokes(text: &str, x: f32, y: f32, line: usize, wrong_at: Option<usize>) -> Vec<Item> {
     let seed = (x * 3.0 + y * 7.0) as u32 + text.len() as u32;
     let mut out = Vec::new();
-    for (i, (_, made)) in write(text, x, y, SIZE, Ink::Pen(0), seed).into_iter().enumerate() {
-        for mut s in made {
-            s.reading = Some(Reading { line: line as u8, wrong: wrong_at == Some(i) });
-            out.push(s);
+    for (i, (_, made)) in write(text, x, y, SIZE, seed).into_iter().enumerate() {
+        for points in made {
+            let reading = Some(Reading { line: line as u8, wrong: wrong_at == Some(i) });
+            out.push(Item { reading, ..Item::ink(points, Nib::Ball, INK) });
         }
     }
     out
@@ -31,31 +33,56 @@ fn count(text: &str) -> usize {
     strokes(text, 0.0, 0.0, 0, None).len()
 }
 
-struct Page(Note);
+struct Draft(Note);
 
-impl Page {
-    fn new(name: &str, color: usize, mastery: f32) -> Self {
-        Page(Note { name: name.into(), color: BLOCKS[color], mastery, demo: true, ..Default::default() })
+impl Draft {
+    fn new(id: Id, name: &str, color: Rgba, folder: Option<Id>) -> Self {
+        Draft(Note { folder, edited: now() - id * 31_000, ..Note::blank(id, name, color) })
+    }
+    fn paper(mut self, t: Template, tint: u8) -> Self {
+        (self.0.template, self.0.tint) = (t, tint);
+        self
     }
     /// A question whose finished form is `lines`, with the first `written` already on the page.
     fn ask(mut self, f: [f32; 4], lines: &[&str], written: usize) -> Self {
         let frame = rect(f[0], f[1], f[2], f[3]);
-        let script = Script { lines: lines.iter().map(|l| count(l)).collect(), hint: "", ignored: false };
+        let script = Script { lines: lines.iter().map(|l| count(l)).collect(), hint: String::new(), ignored: false };
         self.0.questions.push(Question { frame, alive: true, script: Some(script) });
         for (i, l) in lines.iter().take(written).enumerate() {
             self = self.put(strokes(l, f[0] + 84.0, f[1] + 92.0 + i as f32 * STEP, i, None));
         }
         self
     }
-    fn put(mut self, s: Vec<Stroke>) -> Self {
+    fn put(mut self, s: Vec<Item>) -> Self {
         for s in s {
-            self.0.add(s);
+            self.0.place(s);
         }
         self
     }
-    fn done(mut self) -> Note {
-        self.0.done.clear();
-        self.0
+    fn hand(self, text: &str, x: f32, y: f32, size: f32, color: Rgba) -> Self {
+        let seed = (x * 5.0 + y * 3.0) as u32 + text.len() as u32;
+        let thick = (size / SIZE).clamp(0.8, 1.6);
+        let made = write(text, x, y, size, seed).into_iter().flat_map(|(_, m)| m);
+        let items = made.map(|p| Item::ink(p.into_iter().map(|p| Point { r: p.r * thick, ..p }).collect(), Nib::Ball, color)).collect();
+        self.put(items)
+    }
+    fn typed(mut self, text: &str, x: f32, y: f32, size: f32, color: Rgba, bold: bool) -> Self {
+        let lines = text.split('\n').count() as f32;
+        self.0.place(Item::new(Body::Words { text: text.into(), size, color, bold }, rect(x, y, 600.0, lines * size * 1.35)));
+        self
+    }
+    fn shape(self, kind: Shape, a: [f32; 2], b: [f32; 2], r: f32, color: Rgba) -> Self {
+        self.put(stretch(kind, a, b, r).into_iter().map(|p| Item::ink(p, Nib::Ball, color)).collect())
+    }
+    fn mark(self, x0: f32, x1: f32, y: f32, color: usize) -> Self {
+        let p = |x| Point { x, y, r: 13.0 };
+        self.put(vec![Item::ink(vec![p(x0), p((x0 + x1) / 2.0), p(x1)], Nib::Marker, MARKERS[color])])
+    }
+    /// A curve through y = f(x).
+    fn curve(self, x0: f32, x1: f32, nib: Nib, r: f32, color: Rgba, f: impl Fn(f32) -> [f32; 2]) -> Self {
+        let n = 80;
+        let points = (0..=n).map(|i| f(x0 + (x1 - x0) * i as f32 / n as f32)).map(|[x, y]| Point { x, y, r }).collect();
+        self.put(vec![Item::ink(points, nib, color)])
     }
 }
 
@@ -65,42 +92,169 @@ const SLIP: &str = "x+3−2x+2=0";
 const SLIP_AT: usize = 6;
 
 pub fn equations() -> Note {
-    let mut p = Page::new("Equations", 4, 0.35)
+    let mut n = Draft::new(1, "Equations", VIOLET, Some(MATH))
         .ask([44.0, 44.0, 424.0, 306.0], &["2(x+3)=14", "x+3=7", "x=4"], 3)
         .ask(FIX, &LINES, 1)
         .ask([44.0, 394.0, 424.0, 228.0], &["x²−9=0", "x=3"], 1)
-        .put(strokes(SLIP, FIX[0] + 84.0, FIX[1] + 92.0 + STEP, 1, Some(SLIP_AT)));
-    p.0.questions[1].script.as_mut().unwrap().hint = "Look again at −2(x + 1).";
-    p.done()
+        .put(strokes(SLIP, FIX[0] + 84.0, FIX[1] + 92.0 + STEP, 1, Some(SLIP_AT)))
+        .0;
+    n.questions[1].script.as_mut().unwrap().hint = "Look again at −2(x + 1).".into();
+    (n.demo, n.starred) = (true, true);
+    n
 }
 
-pub fn notes() -> Vec<Note> {
-    let one = |name: &str, color, mastery, lines: &[&str], n| Page::new(name, color, mastery).ask([44.0, 44.0, 480.0, 84.0 + lines.len() as f32 * STEP], lines, n).done();
-    vec![
-        one("Functions", 0, 0.95, &["f(x)=2x+3", "f(4)=2(4)+3", "f(4)=11"], 3),
-        one("Polynomials", 1, 0.74, &["(x+2)(x−2)", "x²−4"], 2),
-        one("Logs", 2, 0.6, &["log(x)=2", "x=100"], 1),
-        equations(),
-        one("Complex", 3, 0.46, &["(1+i)(1−i)", "1−i²", "2"], 2),
-        one("Lines", 0, 0.16, &["y=3x−5"], 0),
-    ]
+/// Puts the demo back to where it started, keeping what you've named it.
+pub fn reset(n: &mut Note) {
+    let fresh = equations();
+    (n.items, n.questions, n.pages) = (fresh.items, fresh.questions, fresh.pages);
+    n.done.clear();
+    n.undone.clear();
+}
+
+fn derivatives() -> Note {
+    let (ox, oy, u) = (640.0, 800.0, 72.0);
+    let at = move |x: f32, y: f32| [ox + x * u, oy - y * u];
+    Draft::new(2, "Derivatives", COBALT, Some(MATH))
+        .paper(Template::Grid, 0)
+        .mark(70.0, 434.0, 122.0, 1)
+        .hand("derivatives", 72.0, 138.0, 58.0, INK)
+        .hand("f(x)=x²−4x+3", 72.0, 254.0, 42.0, INK)
+        .hand("f'(x)=2x−4", 72.0, 346.0, 42.0, COBALT)
+        .hand("slope is 0 when x=2", 72.0, 438.0, 38.0, INK)
+        .mark(70.0, 504.0, 424.0, 2)
+        .hand("so the low point", 72.0, 520.0, 38.0, INK)
+        .hand("is (2,−1)", 72.0, 602.0, 38.0, INK)
+        .shape(Shape::Arrow, at(-0.8, 0.0), at(5.6, 0.0), 1.8, INK)
+        .shape(Shape::Arrow, at(0.0, -2.0), at(0.0, 4.6), 1.8, INK)
+        .curve(-0.2, 4.2, Nib::Ball, 2.4, COBALT, move |x| at(x, x * x - 4.0 * x + 3.0))
+        .shape(Shape::Line, at(0.8, -1.0), at(3.2, -1.0), 2.2, rgb(0xe5342b))
+        .shape(Shape::Ellipse, [ox + 2.0 * u - 9.0, oy + u - 9.0], [ox + 2.0 * u + 9.0, oy + u + 9.0], 2.4, rgb(0xe5342b))
+        .hand("slope 0", 806.0, 936.0, 32.0, rgb(0xe5342b))
+        .hand("x", 1054.0, 838.0, 32.0, INK)
+        .hand("y", 586.0, 500.0, 32.0, INK)
+        .hand("try it at x=3", 72.0, 1090.0, 42.0, INK)
+        .hand("f'(3)=2(3)−4=2", 72.0, 1176.0, 42.0, COBALT)
+        .hand("going up, so the slope is more than 0", 72.0, 1268.0, 36.0, SOFT)
+        .0
+}
+
+fn circle() -> Note {
+    let (cx, cy, r) = (564.0, 560.0, 300.0);
+    let (a, b) = (30f32.to_radians().cos() * r, 30f32.to_radians().sin() * r);
+    Draft::new(3, "Unit circle", MINT, Some(MATH))
+        .paper(Template::Dots, 0)
+        .hand("unit circle", 72.0, 128.0, 58.0, INK)
+        .shape(Shape::Ellipse, [cx - r, cy - r], [cx + r, cy + r], 2.4, INK)
+        .shape(Shape::Arrow, [cx - 390.0, cy], [cx + 420.0, cy], 1.6, SOFT)
+        .shape(Shape::Arrow, [cx, cy + 390.0], [cx, cy - 400.0], 1.6, SOFT)
+        .shape(Shape::Line, [cx, cy], [cx + a, cy - b], 2.6, VIOLET)
+        .shape(Shape::Line, [cx + a, cy - b], [cx + a, cy], 2.6, rgb(0xe5342b))
+        .shape(Shape::Line, [cx, cy], [cx + a, cy], 2.6, COBALT)
+        .curve(0.0, 0.52, Nib::Ball, 2.0, VIOLET, move |t| [cx + 90.0 * t.cos(), cy - 90.0 * t.sin()])
+        .hand("θ=π/6", cx + 104.0, cy - 14.0, 30.0, VIOLET)
+        .hand("sin θ", cx + r + 8.0, cy - 60.0, 34.0, rgb(0xe5342b))
+        .hand("cos θ", cx + 90.0, cy + 52.0, 34.0, COBALT)
+        .hand("(1,0)", cx + r + 10.0, cy + 54.0, 34.0, INK)
+        .hand("(0,1)", cx + 18.0, cy - r - 22.0, 34.0, INK)
+        .mark(70.0, 420.0, 1086.0, 3)
+        .hand("cos²θ+sin²θ=1", 72.0, 1100.0, 46.0, INK)
+        .hand("so every point sits 1 away from the middle", 72.0, 1190.0, 36.0, INK)
+        .0
+}
+
+fn forces() -> Note {
+    let white = PAPER;
+    let (sky, hot, lime) = (rgb(0x3fb2ff), rgb(0xff8a1f), LIME);
+    Draft::new(4, "Forces", AMBER, Some(PHYSICS))
+        .paper(Template::Dots, 4)
+        .hand("block on a ramp", 72.0, 132.0, 54.0, white)
+        .shape(Shape::Line, [180.0, 760.0], [960.0, 760.0], 2.6, white)
+        .shape(Shape::Line, [180.0, 760.0], [960.0, 370.0], 2.6, white)
+        .shape(Shape::Line, [960.0, 370.0], [960.0, 760.0], 2.6, white)
+        .curve(0.0, 1.0, Nib::Ball, 2.6, lime, |t| {
+            let p = [[520.0, 590.0], [460.0, 470.0], [580.0, 410.0], [640.0, 530.0], [520.0, 590.0]];
+            let k = (t * 4.0).min(3.999);
+            let (i, f) = (k as usize, k.fract());
+            [p[i][0] + (p[i + 1][0] - p[i][0]) * f, p[i][1] + (p[i + 1][1] - p[i][1]) * f]
+        })
+        .shape(Shape::Arrow, [550.0, 500.0], [550.0, 690.0], 2.6, hot)
+        .shape(Shape::Arrow, [550.0, 500.0], [466.0, 332.0], 2.6, sky)
+        .shape(Shape::Arrow, [550.0, 500.0], [700.0, 425.0], 2.6, PINK)
+        .hand("mg", 570.0, 706.0, 36.0, hot)
+        .hand("N", 426.0, 320.0, 38.0, sky)
+        .hand("friction", 690.0, 396.0, 36.0, PINK)
+        .hand("θ", 270.0, 748.0, 34.0, white)
+        .hand("F=ma", 72.0, 900.0, 52.0, lime)
+        .hand("N=mg cos θ", 72.0, 990.0, 42.0, sky)
+        .hand("pull down the ramp is mg sin θ", 72.0, 1080.0, 38.0, hot)
+        .0
+}
+
+fn week() -> Note {
+    let mut d = Draft::new(5, "Week plan", PINK, Some(PERSONAL)).paper(Template::Lines, 1).typed("This week", 72.0, 54.0, 52.0, INK, true);
+    let jobs = ["finish derivatives", "read physics pages", "water the plants", "email the school", "buy graph paper", "run on friday"];
+    for (i, job) in jobs.iter().enumerate() {
+        let y = 226.0 + i as f32 * 90.0;
+        d = d.shape(Shape::Box, [76.0, y - 32.0], [112.0, y + 4.0], 1.8, INK).hand(job, 140.0, y, 42.0, if i < 2 { SOFT } else { INK });
+        if i < 2 {
+            d = d.put(vec![Item::ink([[80.0, -18.0], [92.0, -4.0], [118.0, -44.0]].map(|[x, dy]| Point { x, y: y + dy, r: 2.6 }).to_vec(), Nib::Ball, OK)]);
+        }
+    }
+    d = d.mark(138.0, 530.0, 572.0, 0).typed("Quiz on Thursday\nUnit circle and derivatives", 640.0, 194.0, 26.0, PLUM, false);
+    let mut n = d.shape(Shape::Box, [612.0, 170.0], [1060.0, 296.0], 2.0, PLUM).0;
+    n.starred = true;
+    n
+}
+
+fn cells() -> Note {
+    let green = rgb(0x0f9d6b);
+    Draft::new(6, "Plant cell", LIME, None)
+        .paper(Template::Blank, 2)
+        .hand("plant cell", 72.0, 132.0, 56.0, INK)
+        .shape(Shape::Box, [250.0, 260.0], [850.0, 800.0], 5.0, green)
+        .shape(Shape::Box, [272.0, 282.0], [828.0, 778.0], 2.0, rgb(0x7cc21a))
+        .shape(Shape::Ellipse, [330.0, 330.0], [520.0, 500.0], 3.0, PLUM)
+        .shape(Shape::Ellipse, [400.0, 390.0], [450.0, 440.0], 6.0, PLUM)
+        .shape(Shape::Ellipse, [540.0, 400.0], [790.0, 720.0], 3.0, COBALT)
+        .shape(Shape::Ellipse, [330.0, 560.0], [440.0, 620.0], 4.0, green)
+        .shape(Shape::Ellipse, [380.0, 670.0], [490.0, 730.0], 4.0, green)
+        .shape(Shape::Arrow, [180.0, 400.0], [322.0, 410.0], 1.8, INK)
+        .hand("nucleus", 56.0, 384.0, 32.0, PLUM)
+        .shape(Shape::Arrow, [930.0, 560.0], [800.0, 560.0], 1.8, INK)
+        .hand("water", 944.0, 572.0, 32.0, COBALT)
+        .shape(Shape::Arrow, [930.0, 300.0], [860.0, 300.0], 1.8, INK)
+        .hand("wall", 944.0, 312.0, 32.0, green)
+        .shape(Shape::Arrow, [180.0, 640.0], [326.0, 596.0], 1.8, INK)
+        .hand("makes sugar", 40.0, 690.0, 28.0, green)
+        .mark(70.0, 540.0, 930.0, 2)
+        .hand("plants have a wall, animals do not", 72.0, 944.0, 38.0, INK)
+        .0
+}
+
+const MATH: Id = 10;
+const PHYSICS: Id = 11;
+const PERSONAL: Id = 12;
+
+pub fn samples() -> (Shelf, Vec<Note>) {
+    let folder = |id, name: &str, color| Folder { id, name: name.into(), color };
+    let folders = vec![folder(MATH, "Math", COBALT), folder(PHYSICS, "Physics", AMBER), folder(PERSONAL, "Personal", PINK)];
+    let mut notes = vec![equations(), derivatives(), circle(), forces(), week(), cells()];
+    notes[1].pages.push(Page::default());
+    (Shelf { folders, next: 20, ..Shelf::default() }, notes)
 }
 
 /// Opens the hint, fixes the sign, finishes the question.
 pub fn replay() -> Vec<Step> {
     let mut steps = vec![Step::Wait(0.7), Step::OpenHint(1, 1), Step::Wait(1.9), Step::EraseWrong(1), Step::Wait(0.7)];
     let y = FIX[1] + 92.0;
-    let fixed = write(LINES[1], FIX[0] + 84.0, y + STEP, SIZE, Ink::Pen(0), 0);
+    let fixed = write(LINES[1], FIX[0] + 84.0, y + STEP, SIZE, 0);
     // The minus goes where the plus was.
     let plus = strokes(SLIP, FIX[0] + 84.0, y + STEP, 1, Some(SLIP_AT)).into_iter().find(|s| s.reading.unwrap().wrong).unwrap();
     for (_, made) in fixed.into_iter().skip(SLIP_AT).take(1) {
-        for mut s in made {
+        for points in made {
+            let mut s = Item::ink(points, Nib::Ball, INK);
             let (from, to) = (s.middle(), plus.middle());
-            s.points.iter_mut().for_each(|p| {
-                p.x += to[0] - from[0];
-                p.y += to[1] - from[1];
-            });
-            let mut s = Stroke::new(s.points, s.ink);
+            s.shift(to[0] - from[0], to[1] - from[1]);
             s.reading = Some(Reading { line: 1, wrong: false });
             steps.push(Step::Write(s));
         }

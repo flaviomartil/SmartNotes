@@ -1,7 +1,10 @@
 //! What the GPU draws: one flat list of shapes, plus the glyph atlas.
 use crate::theme::Rgba;
+use crate::model::Id;
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -14,7 +17,7 @@ pub struct Shape {
     pub pad: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -52,7 +55,6 @@ impl Rect {
 pub enum Face {
     Regular,
     SemiBold,
-    Mono,
 }
 
 /// A list of shapes sharing one coordinate system.
@@ -107,10 +109,27 @@ impl Layer {
     pub fn face(&mut self, p: [f32; 2], u: [f32; 2], v: [f32; 2], border: f32, c: Rgba, edge: Rgba) {
         self.push(3, [p[0], p[1], u[0], u[1]], [v[0], v[1], border, 0.0], c, edge);
     }
-    pub fn dots(&mut self, r: Rect, gap: f32, radius: f32, c: Rgba) {
-        self.push(4, [r.x, r.y, r.w, r.h], [gap, radius, 0.0, 0.0], c, c);
+    /// A repeating pattern: dots, ruled lines, or a grid.
+    pub fn pattern(&mut self, r: Rect, p: Pattern, gap: f32, thick: f32, c: Rgba) {
+        self.push(4, [r.x, r.y, r.w, r.h], [gap, thick, p as u8 as f32, 0.0], c, c);
+    }
+    /// A capsule that shows the paper's grain, like pencil.
+    pub fn grain(&mut self, p: [f32; 2], q: [f32; 2], r0: f32, r1: f32, c: Rgba) {
+        self.push(5, [p[0], p[1], q[0], q[1]], [r0, r1, 0.0, 0.0], c, c);
+    }
+    /// Copies shapes drawn around the origin to (x, y).
+    pub fn stamp(&mut self, shapes: &[Shape], x: f32, y: f32) {
+        self.shapes.extend(shapes.iter().map(|s| {
+            let mut s = *s;
+            s.a[0] += x;
+            s.a[1] += y;
+            s.a[2] += x;
+            s.a[3] += y;
+            s
+        }));
     }
     /// `y` is the baseline. Returns the x where the text ends.
+    #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, t: &mut Text, face: Face, size: f32, x: f32, y: f32, c: Rgba, s: &str) -> f32 {
         let px = (size * self.scale).round().clamp(6.0, 200.0);
         let k = size / px;
@@ -132,10 +151,18 @@ impl Layer {
         }
         pen
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn text_mid(&mut self, t: &mut Text, face: Face, size: f32, cx: f32, y: f32, c: Rgba, s: &str) {
         let w = t.width(face, size, s);
         self.text(t, face, size, cx - w / 2.0, y, c, s);
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Pattern {
+    Dots,
+    Lines,
+    Grid,
 }
 
 pub const ATLAS: u32 = 1024;
@@ -152,7 +179,7 @@ struct Glyph {
 }
 
 pub struct Text {
-    fonts: [fontdue::Font; 3],
+    fonts: [fontdue::Font; 2],
     glyphs: HashMap<(Face, char, u16), Glyph>,
     pub pixels: Vec<u8>,
     pub changed: bool,
@@ -170,7 +197,6 @@ impl Default for Text {
             fonts: [
                 load(include_bytes!("../../assets/fonts/Geist-Regular.ttf")),
                 load(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf")),
-                load(include_bytes!("../../assets/fonts/GeistMono-Regular.ttf")),
             ],
             glyphs: HashMap::new(),
             pixels: vec![0; (ATLAS * ATLAS) as usize],
@@ -197,6 +223,35 @@ impl Text {
                 k + f.metrics(c, size).advance_width
             })
             .sum()
+    }
+    /// Shortens text to fit, with a trailing "…".
+    pub fn fit(&self, face: Face, size: f32, s: &str, room: f32) -> String {
+        if self.width(face, size, s) <= room {
+            return s.into();
+        }
+        let mut s: String = s.into();
+        while !s.is_empty() && self.width(face, size, &s) + size > room {
+            s.pop();
+        }
+        s.trim_end().to_string() + "…"
+    }
+    /// Breaks text into lines no wider than `room`.
+    pub fn wrap(&self, face: Face, size: f32, s: &str, room: f32) -> Vec<String> {
+        let mut out = Vec::new();
+        for para in s.split('\n') {
+            let mut line = String::new();
+            for word in para.split_inclusive(' ') {
+                let with = format!("{line}{word}");
+                if !line.is_empty() && self.width(face, size, with.trim_end()) > room {
+                    out.push(std::mem::take(&mut line));
+                    line = word.into();
+                } else {
+                    line = with;
+                }
+            }
+            out.push(line);
+        }
+        out
     }
     fn glyph(&mut self, face: Face, ch: char, px: u16) -> Glyph {
         if let Some(g) = self.glyphs.get(&(face, ch, px)) {
@@ -246,11 +301,21 @@ impl Camera {
     }
 }
 
+/// Which picture, where, and which part of it.
+pub type Picture = (Id, Rect, [f32; 4]);
+
 /// One frame, back to front.
 pub struct Scene {
     pub camera: Camera,
     pub density: f32,
     pub under: Layer,
+    /// Pictures and PDF pages.
+    pub pictures: Vec<Picture>,
+    pub mid: Layer,
+    /// Dark paper, where highlighter lightens instead of darkening.
+    pub night: bool,
+    /// Where pictures are kept.
+    pub assets: Option<PathBuf>,
     /// Finished ink. Kept on the GPU and only re-sent when `ink_rev` changes.
     pub ink: Layer,
     pub marker: Layer,
@@ -259,6 +324,8 @@ pub struct Scene {
     pub live_marker: Layer,
     pub over: Layer,
     pub ui: Layer,
+    /// Pictures among the `ui`, each after that many of its shapes.
+    pub ui_pictures: Vec<(usize, Picture)>,
     pub text: Text,
 }
 
@@ -268,6 +335,10 @@ impl Scene {
             camera: Camera { x: 0.0, y: 0.0, zoom: 1.0 },
             density: 1.0,
             under: Layer::default(),
+            pictures: Vec::new(),
+            mid: Layer::default(),
+            night: false,
+            assets: None,
             ink: Layer::default(),
             marker: Layer::default(),
             ink_rev: 0,
@@ -275,6 +346,7 @@ impl Scene {
             live_marker: Layer::default(),
             over: Layer::default(),
             ui: Layer::default(),
+            ui_pictures: Vec::new(),
             text: Text::default(),
         }
     }

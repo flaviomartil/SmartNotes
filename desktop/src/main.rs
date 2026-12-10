@@ -1,7 +1,9 @@
 //! Desktop shell, for working on the app without a tablet.
 //! Mouse draws, right button pans, trackpad scrolls and pinches, Cmd/Ctrl+Z undoes.
+//! Notes are kept in SMARTNOTES_DIR, or ~/.smartnotes.
 use smartnotes::app::{App, Kind, Phase, Pointer};
 use smartnotes::gpu::Screen;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -67,11 +69,16 @@ impl ApplicationHandler for Shell {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
         match e {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                self.app.save();
+                el.exit();
+            }
             WindowEvent::RedrawRequested => {
                 let now = self.now();
                 if let Some((screen, _)) = &mut self.out {
                     screen.draw(self.app.frame(now));
+                    // Nothing here to answer them, and `can` says so.
+                    self.app.asks.clear();
                 }
             }
             WindowEvent::Resized(s) => {
@@ -111,15 +118,20 @@ impl ApplicationHandler for Shell {
             }
             WindowEvent::PinchGesture { delta, .. } => self.app.zoom(self.at.0, self.at.1, 1.0 + delta as f32),
             WindowEvent::ModifiersChanged(m) => self.keys = m.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => match event.logical_key.as_ref() {
-                Key::Named(NamedKey::Escape) => {
-                    self.app.back();
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let command = self.keys.super_key() || self.keys.control_key();
+                match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::Escape) => {
+                        self.app.back();
+                    }
+                    Key::Named(NamedKey::Backspace) => self.app.key('\u{8}'),
+                    Key::Character("z" | "Z") if command => {
+                        if self.keys.shift_key() { self.app.redo() } else { self.app.undo() }
+                    }
+                    _ if !command => event.text.iter().flat_map(|t| t.chars()).for_each(|c| self.app.key(c)),
+                    _ => {}
                 }
-                Key::Character("z" | "Z") if self.keys.super_key() || self.keys.control_key() => {
-                    if self.keys.shift_key() { self.app.redo() } else { self.app.undo() }
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
         self.settle(el);
@@ -127,8 +139,10 @@ impl ApplicationHandler for Shell {
 }
 
 fn main() {
+    let home = || PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(".smartnotes");
+    let dir = std::env::var_os("SMARTNOTES_DIR").map_or_else(home, PathBuf::from);
     let mut shell = Shell {
-        app: App::new(1200.0, 750.0, 2.0),
+        app: App::load(1200.0, 750.0, 2.0, &dir),
         clock: Instant::now(),
         out: None,
         at: (0.0, 0.0),

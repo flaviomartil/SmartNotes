@@ -1,11 +1,14 @@
-//! Draws a note: paper, question frames, ink, and the tools around it.
-use crate::app::{App, Gap, Hit, Live, Screen, Tool, HEAD, HINT, RAIL};
-use crate::draw::{rect, Camera, Face, Layer, Rect};
-use crate::model::{Ink, Point, State};
+//! Draws a note's pages: paper, pictures, words, question frames and ink.
+use crate::app::{App, Field, Hit, Screen, HINT, RUB_SIZES, SIZES};
+use crate::draw::{rect, Camera, Face, Layer, Pattern, Rect, Shape as Mark};
+use crate::model::{page_rect, Body, Item, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
+use crate::shapes;
 use crate::theme::*;
+use crate::tools::{Gap, Live};
 
 const BAR: f32 = 5.0;
 const NOTCH: f32 = 13.0;
+pub(crate) const RULE: f32 = 36.0;
 
 pub(crate) fn state_color(s: State) -> Rgba {
     match s {
@@ -17,84 +20,164 @@ pub(crate) fn state_color(s: State) -> Rgba {
 }
 
 /// A smooth ribbon through the pen's points.
-pub(crate) fn ribbon(l: &mut Layer, pts: &[Point], dy: f32, c: Rgba) {
-    let p = |i: usize| pts[i];
-    let mut last = (pts[0].x, pts[0].y + dy, pts[0].r);
+pub(crate) fn ribbon(l: &mut Layer, pts: &[Point], nib: Nib, dy: f32, c: Rgba) {
+    let Some(first) = pts.first() else { return };
+    let mut last = (first.x, first.y + dy, first.r);
+    let mut put = |a: (f32, f32, f32), b: (f32, f32, f32)| {
+        if nib == Nib::Pencil {
+            l.grain([a.0, a.1], [b.0, b.1], a.2, b.2, c);
+        } else {
+            l.capsule([a.0, a.1], [b.0, b.1], a.2, b.2, c);
+        }
+    };
     if pts.len() == 1 {
-        l.capsule([last.0, last.1], [last.0 + 0.01, last.1], last.2, last.2, c);
-        return;
+        return put(last, (last.0 + 0.01, last.1, last.2));
     }
     for i in 1..pts.len() {
-        let (a, b) = (p(i - 1), p(i));
+        let (a, b) = (pts[i - 1], pts[i]);
         // Curve from midpoint to midpoint, bending at each sample.
-        let end = if i + 1 < pts.len() { let n = p(i + 1); ((b.x + n.x) / 2.0, (b.y + n.y) / 2.0 + dy, (b.r + n.r) / 2.0) } else { (b.x, b.y + dy, b.r) };
+        let end = match pts.get(i + 1) {
+            Some(n) => ((b.x + n.x) / 2.0, (b.y + n.y) / 2.0 + dy, (b.r + n.r) / 2.0),
+            None => (b.x, b.y + dy, b.r),
+        };
         let from = last;
         let n = (((a.x - b.x).hypot(a.y - b.y) / 2.2).ceil() as usize).clamp(1, 12);
         for k in 1..=n {
             let t = k as f32 / n as f32;
             let q = |s: f32, m: f32, e: f32| (1.0 - t) * (1.0 - t) * s + 2.0 * t * (1.0 - t) * m + t * t * e;
             let to = (q(from.0, b.x, end.0), q(from.1, b.y + dy, end.1), q(from.2, b.r, end.2));
-            l.capsule([last.0, last.1], [to.0, to.1], last.2, to.2, c);
+            put(last, to);
             last = to;
         }
+    }
+}
+
+/// Faint marks for a paper style.
+pub(crate) fn rule(l: &mut Layer, r: Rect, t: Template, k: f32, paper: Rgba) {
+    let ink = if dark(paper) { rgb(0xffffff) } else { rgb(0x35506a) };
+    match t {
+        Template::Blank => {}
+        Template::Dots => l.pattern(r, Pattern::Dots, RULE * 0.75 * k, 1.1 * k.max(0.7), mix(paper, ink, 0.3)),
+        Template::Lines => l.pattern(r, Pattern::Lines, RULE * k, 0.6 * k.max(0.8), mix(paper, ink, 0.2)),
+        Template::Grid => l.pattern(r, Pattern::Grid, RULE * k, 0.6 * k.max(0.8), mix(paper, ink, 0.15)),
     }
 }
 
 impl App {
     pub(crate) fn draw_note(&mut self) {
         let Screen::Note(id) = self.screen else { return };
-        let (cam, d) = (self.camera, self.scene.density);
-        let scale = cam.zoom * d;
-        self.scene.camera = cam;
-        for l in [&mut self.scene.under, &mut self.scene.live, &mut self.scene.live_marker, &mut self.scene.over] {
+        let cam = self.camera;
+        let scale = cam.zoom * self.scene.density;
+        let s = &mut self.scene;
+        s.camera = cam;
+        for l in [&mut s.under, &mut s.mid, &mut s.live, &mut s.live_marker, &mut s.over] {
             l.clear(scale, false);
         }
-        let gap = self.gap();
+        let note = &self.notes[id];
+        let paper = TINTS[note.tint as usize % TINTS.len()];
+        s.night = dark(paper);
+        let desk = if s.night { rgb(0x08090a) } else { DESK };
         let [x0, y0] = cam.to_world(0.0, 0.0);
-        let dots = (1.1 / cam.zoom.max(0.8)).min(1.1);
-        self.scene.under.dots(rect(x0, y0, self.w / cam.zoom, self.h / cam.zoom), 24.0, dots, DOT);
+        let view = rect(x0, y0, self.w / cam.zoom, self.h / cam.zoom);
+        s.under.fill(view, desk);
+        let edge = mix(paper, if s.night { rgb(0xffffff) } else { INK }, 0.2);
+        for (i, p) in note.pages.iter().enumerate() {
+            let r = page_rect(i);
+            if !r.overlaps(&view) {
+                continue;
+            }
+            s.under.frame(r, 1.0, if p.back.is_some() { PAPER } else { paper }, edge);
+            match p.back {
+                Some(back) => s.pictures.push((back, r, [0.0, 0.0, 1.0, 1.0])),
+                None => rule(&mut s.under, r, note.template, 1.0, paper),
+            }
+        }
+        let gap = self.gap();
+        let s = &mut self.scene;
+        let note = &self.notes[id];
+        let add = rect(0.0, note.bottom() + PAGE_GAP, PAGE_W, 72.0);
+        if !self.reading {
+            let c = if s.night { rgb(0xb9c2bc) } else { SOFT };
+            s.under.frame(add, 1.0, desk, mix(desk, c, 0.5));
+            s.under.text_mid(&mut s.text, Face::Regular, 22.0, PAGE_W / 2.0, add.y + 44.0, c, "+  Add page");
+        }
+        let add = cam.to_screen(add);
+        if !self.reading && add.y < self.h {
+            self.hit(add, Hit::AddPage);
+        }
 
         let chrome = self.chrome.now(self.now);
         for q in self.notes[id].alive().collect::<Vec<_>>() {
-            self.draw_question(id, q, &gap, chrome);
+            self.draw_question(id, q, &gap, chrome, paper);
         }
-        if self.ink_stale || self.hint_open.moving(self.now) || self.hint.is_some() || self.focus_fade.moving(self.now) {
-            self.draw_ink(id, &gap);
+        self.draw_placed(id, &gap, paper);
+        if self.ink_stale || self.hint.is_some() || self.focus_fade.moving(self.now) {
+            self.draw_ink(id, &gap, paper);
         }
-        self.draw_live();
+        self.draw_live(paper);
         if self.hint.is_some() {
             self.draw_hint(id, &gap);
         }
-        if chrome > 0.001 {
-            self.draw_rail(id, chrome);
-            self.draw_head(id, chrome);
-        }
-        if self.flyout && chrome > 0.99 {
-            self.draw_flyout();
-        }
+        self.draw_chrome(id, chrome);
     }
 
     fn fade(&self, q: Option<usize>) -> f32 {
         if q.is_some() && q == self.faded { 0.0 } else { self.focus_fade.now(self.now) * 0.86 }
     }
 
-    fn draw_ink(&mut self, id: usize, gap: &Gap) {
-        let s = &self.scene;
+    /// Pictures and text boxes.
+    fn draw_placed(&mut self, id: usize, gap: &Gap, paper: Rgba) {
+        let editing = match &self.typing {
+            Some(t) => match t.field {
+                Field::Words(k, _) => Some(k),
+                _ => None,
+            },
+            None => None,
+        };
+        for (k, i) in self.notes[id].items.iter().enumerate().filter(|(_, i)| i.alive) {
+            let [mx, my] = i.middle();
+            let mut b = i.bounds;
+            b.y += gap.shift(i.question, mx, my);
+            match &i.body {
+                Body::Picture(p) => self.scene.pictures.push((*p, b, [0.0, 0.0, 1.0, 1.0])),
+                Body::Words { text, size, color, bold } => {
+                    let face = if *bold { Face::SemiBold } else { Face::Regular };
+                    let c = mix(seen(*color, paper), paper, self.fade(i.question));
+                    let l = &mut self.scene.mid;
+                    if editing == Some(k) {
+                        l.frame(b.grow(10.0), 1.5, alpha(COBALT, 0.05), COBALT);
+                    }
+                    let mut end = (b.x, b.y);
+                    for (n, line) in self.scene.text.wrap(face, *size, text, b.w).iter().enumerate() {
+                        let y = b.y + n as f32 * size * 1.35;
+                        end = (l.text(&mut self.scene.text, face, *size, b.x, y + size, c, line), y);
+                    }
+                    if editing == Some(k) {
+                        l.fill(rect(end.0 + 1.0, end.1 + size * 0.15, 2.0, size * 1.05), COBALT);
+                    }
+                }
+                Body::Ink { .. } => {}
+            }
+        }
+    }
+
+    fn draw_ink(&mut self, id: usize, gap: &Gap, paper: Rgba) {
+        let s = &mut self.scene;
         let scale = s.camera.zoom * s.density;
-        let (mut ink, mut marker) = (std::mem::take(&mut self.scene.ink), std::mem::take(&mut self.scene.marker));
+        let (mut ink, mut marker) = (std::mem::take(&mut s.ink), std::mem::take(&mut s.marker));
         ink.clear(scale, false);
         marker.clear(scale, false);
-        for s in self.notes[id].strokes.iter().filter(|s| s.alive) {
+        for s in self.notes[id].live_items() {
+            let Body::Ink { points, nib, color } = &s.body else { continue };
             let [x, y] = s.middle();
             let dy = gap.shift(s.question, x, y);
             let fade = self.fade(s.question);
-            match s.ink {
-                Ink::Marker => ribbon(&mut marker, &s.points, dy, mix(MARKER, PAPER, fade)),
-                Ink::Pen(c) => {
-                    let hinted = gap.q == s.question && s.reading.is_some_and(|r| r.wrong) && self.hint.is_some();
-                    let c = if hinted { PLUM } else { INKS[c as usize] };
-                    ribbon(&mut ink, &s.points, dy, mix(c, PAPER, fade));
-                }
+            if *nib == Nib::Marker {
+                ribbon(&mut marker, points, *nib, dy, mix(*color, paper, fade));
+            } else {
+                let hinted = gap.q == s.question && s.reading.is_some_and(|r| r.wrong) && self.hint.is_some();
+                let c = if hinted { PLUM } else { seen(*color, paper) };
+                ribbon(&mut ink, points, *nib, dy, mix(c, paper, fade));
             }
         }
         self.scene.ink = ink;
@@ -103,20 +186,37 @@ impl App {
         self.ink_stale = false;
     }
 
-    fn draw_live(&mut self) {
+    fn draw_live(&mut self, paper: Rgba) {
+        let z = self.camera.zoom;
+        let kit = self.shelf.kit;
         let s = &mut self.scene;
-        match &self.live {
-            Some((_, Live::Draw { points, ink: Ink::Marker, .. })) => ribbon(&mut s.live_marker, points, 0.0, MARKER),
-            Some((_, Live::Draw { points, ink: Ink::Pen(c), .. })) => ribbon(&mut s.live, points, 0.0, INKS[*c as usize]),
-            Some((_, Live::Frame { from, to })) => {
-                let r = App::framed(*from, *to);
-                s.live.frame(r, 2.0, alpha(LIME, 0.35), INK);
+        match self.live.as_ref().map(|l| &l.1) {
+            Some(Live::Draw { points, nib: Nib::Marker, color, .. }) => ribbon(&mut s.live_marker, points, Nib::Marker, 0.0, *color),
+            Some(Live::Draw { points, nib, color, .. }) => ribbon(&mut s.live, points, *nib, 0.0, seen(*color, paper)),
+            Some(Live::Shape { from, to }) => {
+                for p in shapes::stretch(kit.shape, *from, *to, SIZES[kit.sizes[kit.nib as usize % 4] as usize]) {
+                    ribbon(&mut s.live, &p, Nib::Ball, 0.0, seen(kit.color, paper));
+                }
+            }
+            Some(Live::Frame { from, to }) => s.live.frame(App::framed(*from, *to), 2.0, alpha(LIME, 0.35), seen(INK, paper)),
+            Some(Live::Erase { at, .. }) => {
+                let r = RUB_SIZES[kit.rub_size as usize] / z.max(0.5) * if kit.rub { 1.0 } else { 0.6 };
+                s.over.round(rect(at[0] - r, at[1] - r, 2.0 * r, 2.0 * r), r, 1.5 / z, alpha(PAPER, 0.5), SOFT);
+            }
+            Some(Live::Loop(path)) if kit.lasso_box => {
+                let (a, b) = (path[0], path[path.len() - 1]);
+                let r = rect(a[0].min(b[0]), a[1].min(b[1]), (a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                s.over.frame(r, 1.5 / z, alpha(COBALT, 0.07), COBALT);
+            }
+            Some(Live::Loop(path)) => {
+                s.over.path(path, 1.8 / z, COBALT);
+                s.over.path(&[path[path.len() - 1], path[0]], 0.8 / z, alpha(COBALT, 0.5));
             }
             _ => {}
         }
     }
 
-    fn draw_question(&mut self, id: usize, q: usize, gap: &Gap, chrome: f32) {
+    fn draw_question(&mut self, id: usize, q: usize, gap: &Gap, chrome: f32, paper: Rgba) {
         let n = &self.notes[id];
         let mut f = n.questions[q].frame;
         f.y += gap.shift(Some(q), f.x, f.y);
@@ -127,7 +227,8 @@ impl App {
         let lines = n.lines(q);
         let number = n.number(q).to_string();
         let fade = self.fade(Some(q));
-        let tone = |c: Rgba| mix(c, PAPER, fade);
+        let black = seen(INK, paper);
+        let tone = |c: Rgba| mix(c, paper, fade);
         let moved = |i: usize| match self.hint {
             Some((hq, hl)) if hinted && hq == q && i > hl => gap.by,
             _ => f.y - n.questions[q].frame.y,
@@ -139,17 +240,20 @@ impl App {
         };
         let (close, pop) = (ease(0.1, 0.6), ease(0.6, 0.4));
 
-        let l = &mut self.scene.under;
-        if pop > 0.0 {
-            let o = 12.0 * pop;
-            l.frame(rect(f.x + o, f.y + o, f.w, f.h), 2.0, tone(LIME), tone(INK));
-        }
-        l.fill(f, PAPER);
+        let l = &mut self.scene.mid;
         let (x, y, r, b) = (f.x, f.y, f.right(), f.bottom());
         let side = 2.0;
-        l.fill(rect(x, y, f.w, side), tone(INK));
-        l.fill(rect(x, b - side, f.w, side), tone(INK));
-        l.fill(rect(r - side, y, side, f.h), tone(INK));
+        if pop > 0.0 {
+            // A block behind the frame, peeking out below and to the right.
+            let o = 12.0 * pop;
+            for s in [rect(r, y + o, o, f.h), rect(x + o, b, f.w, o)] {
+                l.fill(s, tone(LIME));
+            }
+            l.path(&[[r, y + o], [r + o, y + o], [r + o, b + o], [x + o, b + o], [x + o, b]], side, tone(black));
+        }
+        l.fill(rect(x, y, f.w, side), tone(black));
+        l.fill(rect(x, b - side, f.w, side), tone(black));
+        l.fill(rect(r - side, y, side, f.h), tone(black));
 
         // The left edge is the result: one stretch per line of work.
         let mut at = y;
@@ -159,12 +263,12 @@ impl App {
             let end = lines.get(i + 1).map_or(line.bottom + 16.0, |m| (line.bottom + m.top) / 2.0) + moved(i);
             let end = end.min(b);
             if top > at {
-                l.fill(rect(x, at, side, top - at), tone(INK));
+                l.fill(rect(x, at, side, top - at), tone(black));
             }
             let c = tone(state_color(line.state));
             if line.state == State::Wrong {
                 let (n, w) = (x - NOTCH, 4.0);
-                l.fill(rect(n, top, NOTCH + 2.0, end - top), PAPER);
+                l.fill(rect(n, top, NOTCH + 2.0, end - top), paper);
                 l.fill(rect(n, top, w, end - top), c);
                 l.fill(rect(n, top, NOTCH + 2.0, w), c);
                 l.fill(rect(n, end - w, NOTCH + 2.0, w), c);
@@ -176,7 +280,7 @@ impl App {
             at = end;
         }
         if b > at {
-            l.fill(rect(x, at, side, b - at), tone(INK));
+            l.fill(rect(x, at, side, b - at), tone(black));
         }
 
         // Solved: the box closes in green.
@@ -198,10 +302,10 @@ impl App {
         }
 
         let tab = rect(x, y, 54.0, 40.0);
-        l.fill(tab, tone(mix(INK, OK, close)));
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 20.0, x + 27.0, y + 27.0, PAPER, &number);
+        l.fill(tab, tone(mix(black, OK, close)));
+        l.text_mid(&mut self.scene.text, Face::SemiBold, 20.0, x + 27.0, y + 27.0, if close > 0.5 { PAPER } else { paper }, &number);
 
-        if chrome > 0.5 {
+        if chrome > 0.5 && !self.reading {
             let c: Camera = self.camera;
             self.hit(c.to_screen(tab), Hit::Question(q));
             for (r, i) in targets {
@@ -214,7 +318,7 @@ impl App {
         let Some((q, _)) = self.hint else { return };
         let question = &self.notes[id].questions[q];
         let Some(script) = &question.script else { return };
-        let (f, hint) = (question.frame, script.hint);
+        let (f, hint) = (question.frame, &script.hint);
         let k = ((gap.by / HINT - 0.45) / 0.55).clamp(0.0, 1.0);
         if k <= 0.0 {
             return;
@@ -234,141 +338,108 @@ impl App {
         self.hit(r, Hit::Ignore);
     }
 
-    fn draw_rail(&mut self, id: usize, chrome: f32) {
-        let x = -(RAIL + 2.0) * (1.0 - chrome);
-        let on = chrome > 0.5;
-        let h = self.h;
-        let note = &self.notes[id];
-        let (can_undo, can_redo) = (!note.done.is_empty(), !note.undone.is_empty());
-        let l = &mut self.scene.ui;
-        l.fill(rect(x, 0.0, RAIL, h), PAPER);
-        l.fill(rect(x, 0.0, RAIL, HEAD), INK);
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 30.0, x + RAIL / 2.0, 43.0, LIME, "S");
-        let cell = ((h - HEAD) / 6.0).min(68.0);
-        let mut spots = vec![(rect(0.0, 0.0, RAIL, HEAD), Hit::Home)];
-        for (i, t) in [Tool::Pen, Tool::Marker, Tool::Eraser, Tool::Question].into_iter().enumerate() {
-            let c = rect(x, HEAD + i as f32 * cell, RAIL, cell);
-            let active = self.tool == t;
-            if active {
-                l.fill(c, LIME);
+    // ---- small copies of pages ----
+
+    /// A page's ink, shrunk to `w` wide. Kept until the note changes.
+    fn mini_ink(&mut self, i: usize, page: usize, w: f32) -> &[Mark] {
+        let n = &self.notes[i];
+        let key = (n.id, page);
+        let stamp = (n.rev, w as u32);
+        if self.minis.get(&key).is_none_or(|m| (m.0, m.1) != stamp) {
+            let k = w / PAGE_W;
+            let top = page_rect(page).y;
+            let paper = TINTS[n.tint as usize % TINTS.len()];
+            let mut l = Layer::default();
+            l.clear(1.0, false);
+            let pt = |x: f32, y: f32| [x * k, (y - top) * k];
+            for q in n.alive().map(|q| n.questions[q].frame) {
+                let c = pt(q.x, q.y);
+                let d = pt(q.right(), q.bottom());
+                l.path(&[c, [d[0], c[1]], d, [c[0], d[1]], c], 1.0, seen(INK, paper));
+                l.path(&[c, [c[0], d[1]]], 2.0, OK);
             }
-            l.fill(rect(x, c.bottom() - 1.0, RAIL, 1.0), if active { INK } else { LINE });
-            let icon = match t {
-                Tool::Pen => PEN,
-                Tool::Marker => HIGHLIGHT,
-                Tool::Eraser => ERASE,
-                Tool::Question => FRAME,
-            };
-            draw_icon(l, icon, x + RAIL / 2.0, c.y + cell / 2.0, 1.15, INK);
-            if t == Tool::Pen {
-                l.fill(rect(x + 24.0, c.bottom() - 11.0, 24.0, 4.0), INKS[self.colour as usize]);
+            let mut items: Vec<&Item> = n.live_items().filter(|s| s.bounds.bottom() > top && s.bounds.y < top + PAGE_H).collect();
+            // Highlighter goes underneath.
+            items.sort_by_key(|s| !matches!(s.body, Body::Ink { nib: Nib::Marker, .. }));
+            for s in items {
+                match &s.body {
+                    Body::Ink { points, nib, color } => {
+                        let least = if *nib == Nib::Marker { 0.5 } else { 0.55 };
+                        let c = match nib {
+                            Nib::Marker => mix(*color, paper, if dark(paper) { 0.6 } else { 0.0 }),
+                            _ => seen(*color, paper),
+                        };
+                        let mut last = pt(points[0].x, points[0].y);
+                        for (j, p) in points.iter().enumerate() {
+                            let q = pt(p.x, p.y);
+                            if j + 1 == points.len() || (q[0] - last[0]).hypot(q[1] - last[1]) > 1.2 {
+                                let r = (p.r * k).max(least);
+                                l.capsule(last, q, r, r, c);
+                                last = q;
+                            }
+                        }
+                    }
+                    Body::Words { text, size, color, bold } => {
+                        let face = if *bold { Face::SemiBold } else { Face::Regular };
+                        for (j, line) in self.scene.text.wrap(face, *size, text, s.bounds.w).iter().enumerate() {
+                            let wide = self.scene.text.width(face, *size, line);
+                            let y = s.bounds.y + (j as f32 * 1.35 + 0.68) * size;
+                            if wide > 0.0 {
+                                l.capsule(pt(s.bounds.x, y), pt(s.bounds.x + wide, y), size * k * 0.2, size * k * 0.2, mix(seen(*color, paper), paper, 0.35));
+                            }
+                        }
+                    }
+                    Body::Picture(_) => {}
+                }
             }
-            spots.push((rect(0.0, c.y, RAIL, cell), Hit::Tool(t)));
+            self.minis.insert(key, (stamp.0, stamp.1, l.shapes));
         }
-        for (i, (icon, on, hit)) in [(UNDO, can_undo, Hit::Undo), (REDO, can_redo, Hit::Redo)].into_iter().enumerate() {
-            let c = rect(x, h - (2 - i) as f32 * cell, RAIL, cell);
-            l.fill(rect(x, c.y, RAIL, 1.0), LINE);
-            draw_icon(l, icon, x + RAIL / 2.0, c.y + cell / 2.0, 1.15, if on { INK } else { IDLE });
-            spots.push((rect(0.0, c.y, RAIL, cell), hit));
-        }
-        l.fill(rect(x + RAIL - 2.0, 0.0, 2.0, h), INK);
-        if on {
-            self.hit(rect(0.0, 0.0, RAIL, h), Hit::Chrome);
-            for (r, t) in spots {
-                self.hit(r, t);
-            }
-        }
+        &self.minis[&key].2
     }
 
-    fn draw_head(&mut self, id: usize, chrome: f32) {
-        let y = -(HEAD + 2.0) * (1.0 - chrome);
-        let x0 = -(RAIL + 2.0) * (1.0 - chrome) + RAIL;
-        let on = chrome > 0.5;
-        let w = self.w;
-        let note = &self.notes[id];
-        let (name, demo) = (note.name.clone(), note.questions.len() == 3 && note.demo);
-        let qs: Vec<_> = note.alive().map(|q| (q, note.state(q), note.questions[q].script.is_some())).collect();
-        // The square for whatever you are working on gets the heavy border.
-        let current = self.focus.or_else(|| note.strokes.iter().rev().find(|s| s.alive && s.question.is_some()).and_then(|s| s.question));
-        let l = &mut self.scene.ui;
-        let t = &mut self.scene.text;
-        l.fill(rect(x0, y, w - x0, HEAD), PAPER);
-        l.fill(rect(x0, y + HEAD - 2.0, w - x0, 2.0), INK);
-        let end = l.text(t, Face::SemiBold, 24.0, x0 + 28.0, y + 40.0, INK, &name);
-        let mut spots = Vec::new();
-        if demo {
-            let b = rect(end + 20.0, y + 12.0, 132.0, 40.0);
-            l.frame(b, 1.0, PAPER, INK);
-            draw_icon(l, PLAY, b.x + 22.0, b.y + 20.0, 0.8, INK);
-            l.text(t, Face::Regular, 17.0, b.x + 40.0, b.y + 26.0, INK, "Play demo");
-            spots.push((b, Hit::Replay));
+    /// Draws page `page` of note `i` in `r`, which shows its top part.
+    pub(crate) fn mini(&mut self, i: usize, page: usize, r: Rect, ui: bool) {
+        let n = &self.notes[i];
+        let paper = TINTS[n.tint as usize % TINTS.len()];
+        let k = r.w / PAGE_W;
+        let Some(p) = n.pages.get(page).cloned() else { return };
+        let pictures: Vec<(u64, Rect)> = n
+            .live_items()
+            .filter_map(|s| match s.body {
+                Body::Picture(id) => Some((id, s.bounds)),
+                _ => None,
+            })
+            .chain(p.back.map(|b| (b, page_rect(page))))
+            .collect();
+        let template = n.template;
+        let s = &mut self.scene;
+        let l = if ui { &mut s.ui } else { &mut s.under };
+        l.fill(r, if p.back.is_some() { PAPER } else { paper });
+        // Too small to read as a pattern.
+        if p.back.is_none() && r.w > 100.0 {
+            rule(l, r, template, k, paper);
         }
-        let room = (((w - end - 220.0) / 52.0).max(1.0)) as usize;
-        let first = qs.len().saturating_sub(room);
-        for (k, (q, state, read)) in qs.iter().enumerate().skip(first) {
-            let b = rect(w - 24.0 - (qs.len() - k) as f32 * 52.0 + 8.0, y + 12.0, 44.0, 40.0);
-            let here = current == Some(*q);
-            let focused = self.focus == Some(*q);
-            l.frame(b, if here { 2.0 } else { 1.0 }, if focused { LIME } else { PAPER }, if here { INK } else { IDLE });
-            if *read && *state != State::Unread {
-                l.fill(rect(b.x, b.bottom() - 5.0, b.w, 5.0), state_color(*state));
+        for (id, b) in pictures.into_iter().rev() {
+            let b = rect(r.x + b.x * k, r.y + (b.y - page_rect(page).y) * k, b.w * k, b.h * k);
+            if !b.overlaps(&r) {
+                continue;
             }
-            l.text_mid(t, Face::SemiBold, 17.0, b.x + 22.0, b.y + 25.0, INK, &(k + 1).to_string());
-            spots.push((b.grow(4.0), Hit::Question(*q)));
-        }
-        if on {
-            self.hit(rect(0.0, 0.0, w, HEAD), Hit::Chrome);
-            self.hit(rect(0.0, 0.0, RAIL, HEAD), Hit::Home);
-            for (r, h) in spots {
-                self.hit(r, h);
+            let c = rect(b.x.max(r.x), b.y.max(r.y), 0.0, 0.0);
+            let c = rect(c.x, c.y, b.right().min(r.right()) - c.x, b.bottom().min(r.bottom()) - c.y);
+            let uv = [(c.x - b.x) / b.w, (c.y - b.y) / b.h, (c.right() - b.x) / b.w, (c.bottom() - b.y) / b.h];
+            if ui {
+                s.ui_pictures.push((l.shapes.len(), (id, c, uv)));
+            } else {
+                s.pictures.push((id, c, uv));
             }
         }
-    }
-
-    fn draw_flyout(&mut self) {
-        const C: f32 = 60.0;
-        let o: Rect = rect(RAIL + 10.0, HEAD + 10.0, C * 3.0 + 4.0, C * 2.0 + 4.0);
-        let l = &mut self.scene.ui;
-        l.frame(rect(o.x + 8.0, o.y + 8.0, o.w, o.h), 2.0, LIME, INK);
-        l.frame(o, 2.0, PAPER, INK);
-        let mut spots = vec![(o.grow(6.0), Hit::Chrome)];
-        for i in 0..3u8 {
-            let x = o.x + 2.0 + i as f32 * C;
-            let a = rect(x, o.y + 2.0, C, C);
-            let b = rect(x, o.y + 2.0 + C, C, C);
-            if i == self.colour {
-                l.frame(a.grow(-8.0), 2.0, PAPER, INK);
-            }
-            l.fill(a.grow(-14.0), INKS[i as usize]);
-            if i == self.nib {
-                l.frame(b.grow(-8.0), 2.0, PAPER, INK);
-            }
-            let y = b.y + C / 2.0;
-            l.line(x + 20.0, y, x + C - 20.0, y, NIBS[i as usize] * 2.6, INKS[self.colour as usize]);
-            spots.push((a, Hit::Colour(i)));
-            spots.push((b, Hit::Nib(i)));
-        }
-        l.fill(rect(o.x + 2.0, o.y + 2.0 + C, C * 3.0, 1.0), LINE);
-        for (r, h) in spots {
-            self.hit(r, h);
-        }
-    }
-}
-
-// Icons are polylines on a 24-unit square.
-pub(crate) type Icon = &'static [&'static [[f32; 2]]];
-pub(crate) const PEN: Icon = &[&[[4., 20.], [5., 15.], [16., 4.], [20., 8.], [9., 19.], [4., 20.]], &[[13., 7.], [17., 11.]]];
-pub(crate) const HIGHLIGHT: Icon = &[&[[4., 21.], [20., 21.]], &[[8., 16.], [9., 12.], [16., 4.], [21., 8.], [14., 16.], [8., 16.]]];
-pub(crate) const ERASE: Icon = &[&[[9., 20.], [20., 20.]], &[[9., 20.], [4., 14.], [13., 5.], [20., 12.], [12., 20.]], &[[8.5, 9.5], [15.5, 16.5]]];
-pub(crate) const FRAME: Icon = &[&[[4., 5.], [20., 5.], [20., 19.], [4., 19.], [4., 5.]], &[[4., 11.], [10., 11.], [10., 5.]]];
-pub(crate) const UNDO: Icon = &[&[[9., 5.], [4., 10.], [9., 15.]], &[[4., 10.], [14., 10.], [17., 10.9], [19., 13.5], [19., 16.5], [17., 19.1], [14., 20.], [11., 20.]]];
-pub(crate) const REDO: Icon = &[&[[15., 5.], [20., 10.], [15., 15.]], &[[20., 10.], [10., 10.], [7., 10.9], [5., 13.5], [5., 16.5], [7., 19.1], [10., 20.], [13., 20.]]];
-pub(crate) const PLUS: Icon = &[&[[12., 4.], [12., 20.]], &[[4., 12.], [20., 12.]]];
-pub(crate) const PLAY: Icon = &[&[[7., 4.], [19., 12.], [7., 20.], [7., 4.]]];
-
-pub(crate) fn draw_icon(l: &mut Layer, icon: Icon, cx: f32, cy: f32, k: f32, c: Rgba) {
-    for s in icon {
-        let p: Vec<_> = s.iter().map(|p| [cx + (p[0] - 12.0) * k, cy + (p[1] - 12.0) * k]).collect();
-        l.path(&p, 1.8, c);
+        let ink: Vec<Mark> = self
+            .mini_ink(i, page, r.w)
+            .iter()
+            .filter(|m| m.a[1].max(m.a[3]) < r.h - 1.0 && m.a[1].min(m.a[3]) > 0.0 && m.a[0].max(m.a[2]) < r.w && m.a[0].min(m.a[2]) > 0.0)
+            .copied()
+            .collect();
+        let l = if ui { &mut self.scene.ui } else { &mut self.scene.mid };
+        l.stamp(&ink, r.x, r.y);
     }
 }

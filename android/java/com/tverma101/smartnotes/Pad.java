@@ -2,11 +2,19 @@ package com.tverma101.smartnotes;
 
 import android.content.Context;
 import android.os.SystemClock;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.WindowInsets;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 
 /** The whole window. Hands the screen and every pen sample to Rust. */
 final class Pad extends SurfaceView implements SurfaceHolder.Callback {
@@ -22,14 +30,178 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
     static native void touch(int id, int kind, int phase, float x, float y, float pressure, float age);
     static native void hover();
     static native boolean back();
+    static native void save();
+    static native void key(int c);
+    static native void done(int what, long id, int count);
+    static native long next();
+
+    // Both directions. lib.rs has the same numbers.
+    static final int KEYBOARD = 1, PICTURE = 2, PDF = 3, EXPORT = 4;
+    static final int RECORD = 5, STOP_RECORDING = 6, PLAY = 7, STOP_PLAYING = 8;
+
+    private static final int BACKSPACE = 8, ESCAPE = 27;
 
     private final float density;
+    private boolean typing, keyboard;
+    /** What has been typed since the keyboard opened, so it can guess the next word. */
+    private final StringBuilder typed = new StringBuilder();
 
     Pad(Context c) {
         super(c);
         density = getResources().getDisplayMetrics().density;
         getHolder().addCallback(this);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+        setOnApplyWindowInsetsListener((v, in) -> {
+            boolean up = in.isVisible(WindowInsets.Type.ime());
+            if (keyboard && !up && typing) done(KEYBOARD, 0, 0);
+            keyboard = up;
+            return in;
+        });
     }
+
+    // ---- typing ----
+
+    void type(boolean on) {
+        InputMethodManager m = getContext().getSystemService(InputMethodManager.class);
+        typing = on;
+        typed.setLength(0);
+        if (on) {
+            requestFocus();
+            m.restartInput(this);
+            m.showSoftInput(this, 0);
+        } else {
+            m.hideSoftInputFromWindow(getWindowToken(), 0);
+            m.restartInput(this);
+        }
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return typing;
+    }
+
+    private void press(int c) {
+        key(c);
+        if (c == BACKSPACE) {
+            int n = typed.length();
+            if (n > 0) typed.setLength(typed.offsetByCodePoints(n, -1));
+        } else {
+            typed.appendCodePoint(c);
+        }
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo e) {
+        if (!typing) return null;
+        e.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
+        e.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        e.initialCapsMode = TextUtils.CAP_MODE_SENTENCES;
+        return new BaseInputConnection(this, false) {
+            /** The word still being guessed at. */
+            private String word = "";
+
+            private void put(String s) {
+                int same = 0;
+                while (same < s.length() && same < word.length() && s.charAt(same) == word.charAt(same)) same++;
+                if (same > 0 && Character.isHighSurrogate(s.charAt(same - 1))) same--;
+                String old = word.substring(same);
+                for (int i = old.codePointCount(0, old.length()); i > 0; i--) press(BACKSPACE);
+                s.substring(same).codePoints().forEach(Pad.this::press);
+                word = s;
+            }
+
+            @Override
+            public boolean setComposingText(CharSequence s, int at) {
+                put(s.toString());
+                return true;
+            }
+
+            @Override
+            public boolean commitText(CharSequence s, int at) {
+                put(s.toString());
+                word = "";
+                return true;
+            }
+
+            @Override
+            public boolean finishComposingText() {
+                word = "";
+                return true;
+            }
+
+            /** Going back into a finished word to change it. */
+            @Override
+            public boolean setComposingRegion(int from, int to) {
+                if (from < 0 || from > to || to != typed.length()) return false;
+                word = typed.substring(from);
+                return true;
+            }
+
+            @Override
+            public boolean deleteSurroundingText(int before, int after) {
+                finishComposingText();
+                for (int i = 0; i < before; i++) press(BACKSPACE);
+                return true;
+            }
+
+            @Override
+            public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+                return deleteSurroundingText(before, after);
+            }
+
+            @Override
+            public CharSequence getTextBeforeCursor(int n, int flags) {
+                return typed.substring(Math.max(0, typed.length() - n));
+            }
+
+            @Override
+            public CharSequence getTextAfterCursor(int n, int flags) {
+                return "";
+            }
+
+            @Override
+            public CharSequence getSelectedText(int flags) {
+                return null;
+            }
+
+            @Override
+            public int getCursorCapsMode(int modes) {
+                return TextUtils.getCapsMode(typed, typed.length(), modes);
+            }
+
+            @Override
+            public boolean performEditorAction(int action) {
+                press('\n');
+                return true;
+            }
+        };
+    }
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (!typing) return super.onKeyDown(code, e);
+        switch (code) {
+            case KeyEvent.KEYCODE_DEL:
+                press(BACKSPACE);
+                return true;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                press('\n');
+                return true;
+            case KeyEvent.KEYCODE_ESCAPE:
+                key(ESCAPE);
+                return true;
+            default:
+                int c = e.getUnicodeChar();
+                if (c <= 0) return super.onKeyDown(code, e);
+                press(c);
+                return true;
+        }
+    }
+
+    // ---- the screen and the pen ----
 
     @Override
     public void surfaceCreated(SurfaceHolder h) {}

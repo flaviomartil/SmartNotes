@@ -9,10 +9,9 @@ default-run = "snapshot"
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 fontdue = "0.9"
-pollster = "0.4"
-wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
-
-[dev-dependencies]
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
+miniz_oxide = "0.8"
 png = "0.18"
+pollster = "0.4"
+postcard = { version = "1", features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }

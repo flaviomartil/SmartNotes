@@ -1,6 +1,9 @@
 //! Puts a `Scene` on a texture. Two draw styles (normal, highlighter), no
 //! textures but the glyph atlas, and finished ink stays on the GPU.
-use crate::draw::{Scene, Shape, ATLAS};
+use crate::draw::{Picture, Scene, Shape, ATLAS};
+use crate::model::Id;
+use crate::store;
+use std::collections::HashMap;
 use wgpu::*;
 
 pub const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -37,6 +40,12 @@ pub struct Gpu {
     pub queue: Queue,
     normal: RenderPipeline,
     marker: RenderPipeline,
+    marker_night: RenderPipeline,
+    picture: RenderPipeline,
+    images: HashMap<Id, (BindGroup, u64)>,
+    image_layout: BindGroupLayout,
+    sampler: Sampler,
+    clock: u64,
     views: [(Buffer, BindGroup); 2],
     atlas: Texture,
     atlas_group: BindGroup,
@@ -135,6 +144,9 @@ impl Gpu {
         let darker = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Min };
         let normal = pipeline("fs", BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let marker = pipeline("fs_marker", BlendState { color: darker, alpha: darker });
+        let lighter = BlendComponent { operation: BlendOperation::Max, ..darker };
+        let marker_night = pipeline("fs_marker_night", BlendState { color: lighter, alpha: lighter });
+        let picture = pipeline("fs_picture", BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let views = [0, 1].map(|_| {
             let b = dev.create_buffer(&BufferDescriptor {
                 label: None,
@@ -163,6 +175,7 @@ impl Gpu {
         let sampler = dev.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         });
         let atlas_group = dev.create_bind_group(&BindGroupDescriptor {
@@ -174,16 +187,75 @@ impl Gpu {
             ],
         });
         let (ink, ink_marker, frame) = (Buf::new(&dev, 4096), Buf::new(&dev, 256), Buf::new(&dev, 2048));
-        Gpu { dev, queue, normal, marker, views, atlas, atlas_group, ink, ink_marker, ink_rev: None, frame, scratch: Vec::new() }
+        Gpu {
+            dev,
+            queue,
+            normal,
+            marker,
+            marker_night,
+            picture,
+            images: HashMap::new(),
+            image_layout: atlas_layout,
+            sampler,
+            clock: 0,
+            views,
+            atlas,
+            atlas_group,
+            ink,
+            ink_marker,
+            ink_rev: None,
+            frame,
+            scratch: Vec::new(),
+        }
     }
 
-    /// A new surface means a new glyph atlas and ink upload.
-    pub fn forget(&mut self, scene: &mut Scene) {
-        self.ink_rev = None;
-        scene.text.changed = true;
+    /// Loads pictures as they come into view and lets go of old ones.
+    fn fetch(&mut self, scene: &Scene) {
+        self.clock += 1;
+        let Some(dir) = &scene.assets else { return };
+        for (id, ..) in scene.pictures.iter().chain(scene.ui_pictures.iter().map(|p| &p.1)) {
+            if let Some(i) = self.images.get_mut(id) {
+                i.1 = self.clock;
+                continue;
+            }
+            // A picture that won't open stays blank.
+            let mut b = store::picture(dir, *id).unwrap_or(store::Bitmap { w: 1, h: 1, rgba: vec![0; 4] });
+            let size = Extent3d { width: b.w, height: b.h, depth_or_array_layers: 1 };
+            let tex = self.dev.create_texture(&TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: size.max_mips(TextureDimension::D2),
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            for mip_level in 0..tex.mip_level_count() {
+                let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(b.w * 4), rows_per_image: None };
+                let size = Extent3d { width: b.w, height: b.h, ..size };
+                self.queue.write_texture(TexelCopyTextureInfo { mip_level, ..tex.as_image_copy() }, &b.rgba, layout, size);
+                b = b.half();
+            }
+            let group = self.dev.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.image_layout,
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&tex.create_view(&Default::default())) },
+                    BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&self.sampler) },
+                ],
+            });
+            self.images.insert(*id, (group, self.clock));
+        }
+        while self.images.len() > 12 {
+            let Some((&id, _)) = self.images.iter().filter(|i| i.1 .1 < self.clock).min_by_key(|i| i.1 .1) else { break };
+            self.images.remove(&id);
+        }
     }
 
     pub fn draw(&mut self, target: &TextureView, width: u32, height: u32, scene: &mut Scene) {
+        self.fetch(scene);
         if std::mem::take(&mut scene.text.changed) {
             self.queue.write_texture(
                 self.atlas.as_image_copy(),
@@ -212,10 +284,14 @@ impl Gpu {
             start..self.scratch.len() as u32
         };
         let under = part(&scene.under.shapes);
+        let quad = |(_, r, uv): &Picture| Shape { a: [r.x, r.y, r.w, r.h], b: *uv, fill: [255; 4], edge: [255; 4], kind: 2, pad: 0 };
+        let pictures = part(&scene.pictures.iter().map(quad).collect());
+        let mid = part(&scene.mid.shapes);
         let live_marker = part(&scene.live_marker.shapes);
         let live = part(&scene.live.shapes);
         let over = part(&scene.over.shapes);
         let ui = part(&scene.ui.shapes);
+        let ui_pictures = part(&scene.ui_pictures.iter().map(|p| quad(&p.1)).collect());
         self.frame.send(&self.dev, &self.queue, &self.scratch);
 
         let mut enc = self.dev.create_command_encoder(&Default::default());
@@ -231,6 +307,22 @@ impl Gpu {
             });
             p.set_bind_group(1, &self.atlas_group, &[]);
             p.set_bind_group(0, &self.views[0].1, &[]);
+            let marker = if scene.night { &self.marker_night } else { &self.marker };
+            if !under.is_empty() {
+                p.set_pipeline(&self.normal);
+                p.set_vertex_buffer(0, self.frame.buf.slice(..));
+                p.draw(0..4, under);
+            }
+            for (n, (id, ..)) in scene.pictures.iter().enumerate() {
+                if let Some((group, _)) = self.images.get(id) {
+                    p.set_bind_group(1, group, &[]);
+                    p.set_pipeline(&self.picture);
+                    p.set_vertex_buffer(0, self.frame.buf.slice(..));
+                    let at = pictures.start + n as u32;
+                    p.draw(0..4, at..at + 1);
+                }
+            }
+            p.set_bind_group(1, &self.atlas_group, &[]);
             let mut go = |pipe: &RenderPipeline, buf: &Buffer, range: std::ops::Range<u32>| {
                 if !range.is_empty() {
                     p.set_pipeline(pipe);
@@ -238,9 +330,9 @@ impl Gpu {
                     p.draw(0..4, range);
                 }
             };
-            go(&self.normal, &self.frame.buf, under);
-            go(&self.marker, &self.ink_marker.buf, 0..self.ink_marker.len);
-            go(&self.marker, &self.frame.buf, live_marker);
+            go(&self.normal, &self.frame.buf, mid);
+            go(marker, &self.ink_marker.buf, 0..self.ink_marker.len);
+            go(marker, &self.frame.buf, live_marker);
             go(&self.normal, &self.ink.buf, 0..self.ink.len);
             go(&self.normal, &self.frame.buf, live);
             go(&self.normal, &self.frame.buf, over);
@@ -248,7 +340,20 @@ impl Gpu {
                 p.set_bind_group(0, &self.views[1].1, &[]);
                 p.set_pipeline(&self.normal);
                 p.set_vertex_buffer(0, self.frame.buf.slice(..));
-                p.draw(0..4, ui);
+                let mut from = ui.start;
+                for (n, (after, (id, ..))) in scene.ui_pictures.iter().enumerate() {
+                    let Some((group, _)) = self.images.get(id) else { continue };
+                    let to = ui.start + *after as u32;
+                    p.draw(0..4, from..to);
+                    from = to;
+                    p.set_bind_group(1, group, &[]);
+                    p.set_pipeline(&self.picture);
+                    let at = ui_pictures.start + n as u32;
+                    p.draw(0..4, at..at + 1);
+                    p.set_bind_group(1, &self.atlas_group, &[]);
+                    p.set_pipeline(&self.normal);
+                }
+                p.draw(0..4, from..ui.end);
             }
         }
         self.queue.submit([enc.finish()]);

@@ -28,7 +28,7 @@ struct Out {
   let pad = vec2f(1.0 / view.scale);
   var lo = v.a.xy - pad;
   var hi = v.a.xy + v.a.zw + pad;
-  if (v.kind == 1u) {
+  if (v.kind == 1u || v.kind == 5u) {
     let r = max(v.b.x, v.b.y) + pad;
     lo = min(v.a.xy, v.a.zw) - r;
     hi = max(v.a.xy, v.a.zw) + r;
@@ -51,6 +51,16 @@ struct Out {
 
 fn cross2(a: vec2f, b: vec2f) -> f32 { return a.x * b.y - a.y * b.x; }
 
+fn hash(p: vec2f) -> f32 {
+  var q = fract(vec3f(p.xyx) * 0.1031);
+  q = q + dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+fn noise(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p);
+  return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), f.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0)), f.x), f.y);
+}
+
 fn shade(v: Out) -> vec4f {
   var d = 0.0;
   var border = 0.0;
@@ -59,7 +69,7 @@ fn shade(v: Out) -> vec4f {
     let q = abs(v.p - v.a.xy - h) - (h - v.b.x);
     d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - v.b.x;
     border = v.b.y;
-  } else if (v.kind == 1u) {
+  } else if (v.kind == 1u || v.kind == 5u) {
     let ab = v.a.zw - v.a.xy;
     let t = clamp(dot(v.p - v.a.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
     d = length(v.p - v.a.xy - ab * t) - mix(v.b.x, v.b.y, t);
@@ -74,9 +84,17 @@ fn shade(v: Out) -> vec4f {
     d = -min(min(s, 1.0 - s) * abs(det) / length(w), min(t, 1.0 - t) * abs(det) / length(u));
     border = v.b.z;
   } else {
-    d = length((fract(v.p / v.b.x) - 0.5) * v.b.x) - v.b.y;
+    let q = abs(fract((v.p - v.a.xy) / v.b.x) - 0.5) * v.b.x;
+    if (v.b.z < 0.5) { d = length(q) - v.b.y; }
+    else if (v.b.z < 1.5) { d = q.y - v.b.y; }
+    else { d = min(q.x, q.y) - v.b.y; }
+    // The quad is padded; the pattern is not.
+    let h = v.a.zw * 0.5;
+    let o = abs(v.p - v.a.xy - h) - h;
+    d = max(d, max(o.x, o.y));
   }
-  let cov = clamp(0.5 - d * view.scale, 0.0, 1.0);
+  var cov = clamp(0.5 - d * view.scale, 0.0, 1.0);
+  if (v.kind == 5u) { cov = cov * mix(0.12, 1.0, smoothstep(0.34, 0.5, noise(v.p * 1.5))); }
   var col = v.fill;
   if (border > 0.0) {
     col = mix(v.edge, v.fill, clamp(0.5 - (d + border) * view.scale, 0.0, 1.0));
@@ -91,4 +109,15 @@ fn shade(v: Out) -> vec4f {
 @fragment fn fs_marker(v: Out) -> @location(0) vec4f {
   let c = shade(v);
   return vec4f(c.rgb + vec3f(1.0 - c.a), 1.0);
+}
+
+// The same on dark paper, where the lighter one wins.
+@fragment fn fs_marker_night(v: Out) -> @location(0) vec4f {
+  let c = shade(v);
+  return vec4f(c.rgb * 0.42, 1.0);
+}
+
+@fragment fn fs_picture(v: Out) -> @location(0) vec4f {
+  let c = textureSample(atlas, samp, v.uv);
+  return vec4f(c.rgb * c.a, c.a);
 }
