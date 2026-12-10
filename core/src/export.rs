@@ -1,5 +1,6 @@
 //! Saves a note as a PDF. Ink stays sharp because it is drawn, not pictured.
 use crate::draw::{Rect, Text};
+use crate::graph::Drawn;
 use crate::model::{page_rect, Body, Id, Nib, Note, Point, Template, PAGE_H, PAGE_W};
 use crate::paper::{ruling, RULE};
 use crate::store;
@@ -71,6 +72,7 @@ fn words(out: &mut String, s: &str) {
             }
             '−' | '–' => out.push('-'),
             '’' => out.push('\''),
+            'π' => out.push_str("pi"),
             _ => out.push('?'),
         }
     }
@@ -166,7 +168,9 @@ pub fn pdf(n: &Note, text: &Text, sums: bool, dir: &Path) -> io::Result<Vec<u8>>
             words(&mut out, &n.number(q).to_string());
             out.push_str(" Tj ET\n");
         }
-        for s in n.live_items().filter(|s| here(&s.bounds)) {
+        // Ink goes on top of everything else.
+        let ink_last = |want: bool| n.live_items().filter(move |s| matches!(s.body, Body::Ink { .. }) == want);
+        for s in ink_last(false).chain(ink_last(true)).filter(|s| here(&s.bounds)) {
             match &s.body {
                 Body::Words { text: t, size, color, look, ticks } => {
                     let font = if look.bold { "F2" } else { "F1" };
@@ -219,7 +223,33 @@ pub fn pdf(n: &Note, text: &Text, sums: bool, dir: &Path) -> io::Result<Vec<u8>>
                     out.push_str("Q\n");
                 }
                 Body::Ink { points, color, .. } => ink(&mut out, points, top, seen(*color, paper)),
-                Body::Picture(_) => {}
+                Body::Graph(g) => {
+                    for m in g.marks(text, s.bounds, paper) {
+                        match m {
+                            Drawn::Box(r, c, e) => {
+                                let _ = writeln!(out, "{} rg {} RG 1.5 w {:.2} {:.2} {:.2} {:.2} re B", rgb_of(c), rgb_of(e), r.x, r.y - top, r.w, r.h);
+                            }
+                            Drawn::Path(p, w, c) => {
+                                let _ = write!(out, "{} RG {w:.2} w ", rgb_of(c));
+                                for (i, q) in p.iter().enumerate() {
+                                    let _ = write!(out, "{:.2} {:.2} {} ", q[0], q[1] - top, if i == 0 { "m" } else { "l" });
+                                }
+                                out.push_str("S\n");
+                            }
+                            Drawn::Dot(q, r, fill, c) => {
+                                for (w, c) in [(2.0 * r, c), (r, fill)] {
+                                    let _ = writeln!(out, "{} RG {w:.2} w {:.2} {:.2} m {:.2} {1:.2} l S", rgb_of(c), q[0], q[1] - top, q[0] + 0.01);
+                                }
+                            }
+                            Drawn::Word(q, size, c, s) => {
+                                let _ = write!(out, "{} rg BT /F1 {size:.2} Tf 1 0 0 -1 {:.2} {:.2} Tm ", rgb_of(c), q[0], q[1] - top);
+                                words(&mut out, &s);
+                                out.push_str(" Tj ET\n");
+                            }
+                        }
+                    }
+                }
+                Body::Picture(_) | Body::Link { .. } => {}
             }
         }
         out.push_str("Q\n");

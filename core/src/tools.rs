@@ -1,7 +1,8 @@
 //! What the pen does with each tool.
 use crate::app::*;
 use crate::draw::{rect, Rect};
-use crate::model::{Body, Item, Nib, Note, Point, Undo, PAGE_W, STRIDE};
+use crate::formula::Formula;
+use crate::model::{page_at, Body, Item, Nib, Note, Point, Undo, PAGE_W, STRIDE};
 use crate::shapes::{self, Shape};
 use crate::settings::Button;
 use crate::theme::Rgba;
@@ -148,6 +149,7 @@ impl App {
             Tool::Question => Some(Live::Frame { from: [x, y], to: [x, y] }),
         };
         let Some(live) = live else { return };
+        self.aid.starting();
         let grab = matches!(live, Live::Grab { .. } | Live::Words { .. });
         self.live = Some((p.id, live));
         if !grab && self.shelf.prefs.hide {
@@ -373,8 +375,11 @@ impl App {
                 }
                 let mut s = Item { heard, ..Item::ink(points, nib, color) };
                 s.shift(0.0, -dy);
-                n.add(s);
+                let id = n.add(s);
                 self.ink_changed();
+                if nib != Nib::Marker && tool == Tool::Pen {
+                    self.drew(id);
+                }
             }
             Live::Shape { from, to } => {
                 if (from[0] - to[0]).hypot(from[1] - to[1]) > 8.0 {
@@ -398,11 +403,11 @@ impl App {
                     n.adopt();
                     self.ink_changed();
                 }
-                self.chrome_at = None;
+                self.chrome_at = (self.chrome.to == 0.0).then_some(self.now);
             }
             Live::Loop(path) => self.lasso(&path),
             Live::Words { from } => {
-                self.chrome_at = None;
+                self.chrome_at = (self.chrome.to == 0.0).then_some(self.now);
                 let [x, y] = self.camera.to_world(from[0], from[1]);
                 if !self.tick_at(x, y) {
                     self.words_at(x, y);
@@ -458,6 +463,9 @@ impl App {
                 })
                 .collect()
         };
+        // What links a graph to its equation only goes along with the graph.
+        let only = ids.iter().all(|&i| matches!(n.items[i].body, Body::Link { .. }));
+        let ids = if only { Vec::new() } else { ids };
         self.chrome_at = Some(self.now);
         self.select(ids);
     }
@@ -545,6 +553,11 @@ impl App {
         if at > self.h * 0.42 {
             self.camera.y -= at - self.h * 0.3;
         }
+        // And of the tools, which go to the top to get out of its way.
+        let clear = self.head() + self.foot() + 24.0;
+        if at < clear {
+            self.camera.y += clear - at;
+        }
     }
 
     pub(crate) fn set_words(&mut self, k: usize, new: String) {
@@ -558,6 +571,26 @@ impl App {
             item.bounds.h = words::runs(&self.scene.text, text, *size, look, *ticks, item.bounds.w, false).len() as f32 * *size * LEAD;
         }
         self.touch(i);
+    }
+
+    /// What was made from an equation changes when it does.
+    fn follow(n: &mut Note, swap: &mut Vec<(usize, Item)>) {
+        let (k, was) = &swap[0];
+        let (Body::Words { text: old, .. }, Body::Words { text: new, .. }) = (&was.body, &n.items[*k].body) else { return };
+        let (old, new, page) = (old.trim().to_string(), new.trim().to_string(), page_at(was.bounds.y));
+        if old == new || Formula::read(&new).is_none() {
+            return;
+        }
+        for (i, item) in n.items.iter_mut().enumerate().filter(|(_, i)| i.alive && page_at(i.bounds.y) == page) {
+            let before = item.clone();
+            let b = item.bounds;
+            match &mut item.body {
+                Body::Graph(g) if g.text == old => g.retitle(&new, b),
+                Body::Link { text, .. } if *text == old => *text = new.clone(),
+                _ => continue,
+            }
+            swap.push((i, before));
+        }
     }
 
     /// Ticks the checklist box here, if there is one.
@@ -599,7 +632,11 @@ impl App {
                 n.items[k].alive = false;
                 n.record(Undo::Flip(vec![k]));
             }
-            Some(w) if *w != n.items[k] => n.record(Undo::Swap(vec![(k, *w)])),
+            Some(w) if *w != n.items[k] => {
+                let mut swap = vec![(k, *w)];
+                Self::follow(n, &mut swap);
+                n.record(Undo::Swap(swap));
+            }
             Some(_) => return,
         }
         self.ink_changed();

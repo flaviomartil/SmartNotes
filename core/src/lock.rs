@@ -192,7 +192,7 @@ impl App {
         for i in 0..LONG {
             let r = rect(cx - 47.0 + i as f32 * 26.0, b.y + 66.0, 16.0, 16.0);
             let on = i < n;
-            l.round(r, 8.0, EDGE, if on { LIME } else { CARD }, if on { INK } else { TEXT });
+            l.round(r, 8.0, EDGE, if on { PICK } else { CARD }, TEXT);
         }
         let keys = [Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(9), None, Some(0), None];
         for (i, k) in keys.into_iter().enumerate() {
@@ -253,7 +253,7 @@ impl App {
             } else {
                 l.card(c, 12.0);
             }
-            l.text_mid(&mut self.scene.text, Face::SemiBold, 17.0, c.x + c.w / 2.0, c.y + 30.0, if k == 1 { INK } else { TEXT }, name);
+            l.text_mid(&mut self.scene.text, Face::SemiBold, 17.0, c.x + c.w / 2.0, c.y + 30.0, if k == 1 { CARD } else { TEXT }, name);
             self.hit(c, hit);
         }
     }

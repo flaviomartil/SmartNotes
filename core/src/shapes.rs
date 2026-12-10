@@ -21,7 +21,7 @@ fn dist(a: P, b: P) -> f32 {
 }
 
 /// Points along straight sides, close enough that corners stay sharp.
-fn trace(corners: &[P], r: f32) -> Vec<Point> {
+pub(crate) fn trace(corners: &[P], r: f32) -> Vec<Point> {
     let mut out = vec![Point { x: corners[0][0], y: corners[0][1], r }];
     for s in corners.windows(2) {
         let n = (dist(s[0], s[1]) / 4.0).ceil().max(1.0) as usize;

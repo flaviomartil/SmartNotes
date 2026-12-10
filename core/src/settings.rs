@@ -1,6 +1,6 @@
 //! Settings: what there is to set, and the pages it's set on.
 use crate::app::*;
-use crate::chrome::on_lime;
+use crate::chrome::on_pick;
 use crate::draw::{rect, Face, EDGE};
 use crate::icons::*;
 use crate::lock::{Goal, Pin};
@@ -51,6 +51,8 @@ pub struct Prefs {
     pub button: Button,
     /// Holding the pen still tidies a shape.
     pub tidy: bool,
+    /// Straighten graphs as they're drawn.
+    pub graphs: bool,
     /// Tools leave while the pen is down.
     pub hide: bool,
     /// How much to smooth an unsteady hand.
@@ -90,6 +92,7 @@ impl Default for Prefs {
             dated: false,
             button: Button::Erase,
             tidy: true,
+            graphs: true,
             hide: true,
             steady: 0,
             still: false,
@@ -119,6 +122,7 @@ pub enum Set {
     Dated(bool),
     Button(Button),
     Tidy,
+    Graphs,
     Hide,
     Steady(u8),
     Still,
@@ -212,6 +216,7 @@ impl App {
         let p = &self.shelf.prefs;
         match s {
             Set::Tidy => p.tidy,
+            Set::Graphs => p.graphs,
             Set::Hide => p.hide,
             Set::Still => p.still,
             Set::Awake => p.awake,
@@ -241,6 +246,7 @@ impl App {
             Set::Answers(a) => p.answers = a,
             Set::Bar(k) => p.bar = k,
             Set::Tidy => p.tidy ^= true,
+            Set::Graphs => p.graphs ^= true,
             Set::Hide => p.hide ^= true,
             Set::Still => p.still ^= true,
             Set::Awake => p.awake ^= true,
@@ -343,8 +349,8 @@ impl App {
                 if on {
                     l.chosen(r, 14.0);
                 }
-                icon(l, glyph, r.x + 28.0, r.y + 25.0, 0.95, on_lime(on));
-                l.text(&mut self.scene.text, face, 17.0, r.x + 56.0, r.y + 31.0, on_lime(on), name);
+                icon(l, glyph, r.x + 28.0, r.y + 25.0, 0.95, on_pick(on));
+                l.text(&mut self.scene.text, face, 17.0, r.x + 56.0, r.y + 31.0, on_pick(on), name);
                 r
             } else {
                 let cell = (w - 16.0) / TOPICS.len() as f32;
@@ -352,8 +358,8 @@ impl App {
                 if on {
                     l.chosen(r.grow(-2.0), 12.0);
                 }
-                icon(l, glyph, r.x + cell / 2.0, r.y + 24.0, 0.85, on_lime(on));
-                l.text_mid(&mut self.scene.text, face, 13.0, r.x + cell / 2.0, r.y + 52.0, on_lime(on), short);
+                icon(l, glyph, r.x + cell / 2.0, r.y + 24.0, 0.85, on_pick(on));
+                l.text_mid(&mut self.scene.text, face, 13.0, r.x + cell / 2.0, r.y + 52.0, on_pick(on), short);
                 r
             };
             self.hit(r, Hit::Settings(t));
@@ -423,9 +429,9 @@ impl App {
                     let b = rect(right - 52.0, mid - 15.0, 52.0, 30.0);
                     let l = &mut self.scene.ui;
                     let on = k > 0.5;
-                    l.round(b, 15.0, EDGE, if on { LIME } else { LINE }, on_lime(on));
+                    l.round(b, 15.0, EDGE, if on { PICK } else { LINE }, TEXT);
                     let knob = rect(b.x + 5.0 + 22.0 * k, b.y + 5.0, 20.0, 20.0);
-                    l.round(knob, 10.0, EDGE, if on { INK } else { CARD }, on_lime(on));
+                    l.round(knob, 10.0, EDGE, CARD, TEXT);
                     self.hit(r, Hit::Set(s));
                 }
                 End::Pick(v) => {
@@ -518,6 +524,7 @@ impl App {
                 line("Pen button", "While you hold it down", End::Pick(vec![b(Button::Erase, "Erase"), b(Button::Select, "Select"), b(Button::Highlight, "Highlight"), b(Button::Nothing, "Nothing")])),
                 line("Steady my lines", "Smooths out a shaky hand", End::Pick(vec![s(0, "Off"), s(1, "Some"), s(2, "A lot")])),
                 line("Tidy shapes", "Hold the pen still at the end of a line or shape", End::Switch(Set::Tidy)),
+                line("Tidy graphs", "Rough axes and curves straighten themselves out", End::Switch(Set::Graphs)),
                 line("Draw with a finger", "Two fingers still scroll", End::Switch(Set::Finger)),
             ],
         );
@@ -566,8 +573,8 @@ impl App {
             l.fill(r, paper);
             let k = if matches!(t, Template::Cornell | Template::Music | Template::Todo | Template::Columns) { 0.058 } else { 0.36 };
             rule(l, r, t, k, paper);
-            l.crop(r, 8.0, if on { LIME } else { CARD }, on_lime(on), false);
-            l.text_mid(&mut self.scene.text, if on { Face::SemiBold } else { Face::Regular }, 14.0, c.x + c.w / 2.0, c.y + 95.0, on_lime(on), name);
+            l.crop(r, 8.0, if on { PICK } else { CARD }, on_pick(on), false);
+            l.text_mid(&mut self.scene.text, if on { Face::SemiBold } else { Face::Regular }, 14.0, c.x + c.w / 2.0, c.y + 95.0, on_pick(on), name);
             self.hit(c, pick(t));
         }
         let y = y + TEMPLATES.len().div_ceil(cols) as f32 * 112.0;
@@ -630,6 +637,7 @@ impl App {
                 tip("Redo", "Tap with three fingers"),
                 tip("Zoom", "Pinch"),
                 tip("Straight line", "Hold the pen still at the end"),
+                tip("Check a graph", "Hold and drag an equation"),
                 tip("A note's menu", "Hold the note"),
                 tip("Paste", "Hold a finger on the page"),
                 tip("A tool's settings", "Tap the tool again"),
