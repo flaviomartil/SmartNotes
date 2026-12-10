@@ -1,9 +1,10 @@
 //! Saves a note as a PDF. Ink stays sharp because it is drawn, not pictured.
-use crate::draw::{Face, Rect, Text};
+use crate::draw::{Rect, Text};
 use crate::model::{page_rect, Body, Id, Nib, Note, Point, Template, PAGE_H, PAGE_W};
-use crate::paper::RULE;
+use crate::paper::{ruling, RULE};
 use crate::store;
 use crate::theme::*;
+use crate::words::{self as set, Mark, LEAD};
 use std::fmt::Write;
 use std::io;
 use std::path::Path;
@@ -79,7 +80,14 @@ fn words(out: &mut String, s: &str) {
 fn rules(out: &mut String, t: Template, paper: Rgba) {
     let c = if dark(paper) { PAPER } else { rgb(0x35506a) };
     let _ = writeln!(out, "{} RG 1.2 w", rgb_of(mix(paper, c, 0.2)));
-    let gap = if t == Template::Dots { RULE * 0.75 } else { RULE };
+    let gap = match t {
+        Template::Dots => RULE * 0.75,
+        Template::Narrow => RULE * 0.7,
+        _ => RULE,
+    };
+    for (a, b, heavy) in ruling(t) {
+        let _ = writeln!(out, "{} w {:.2} {:.2} m {:.2} {:.2} l S", if heavy { 1.8 } else { 1.2 }, a[0], a[1], b[0], b[1]);
+    }
     let steps = |len: f32| (0..(len / gap) as usize).map(move |i| (i as f32 + 0.5) * gap);
     if t == Template::Dots {
         let _ = writeln!(out, "2.2 w [0 {gap}] 0 d");
@@ -88,7 +96,7 @@ fn rules(out: &mut String, t: Template, paper: Rgba) {
         }
         out.push_str("[] 0 d\n");
     }
-    if matches!(t, Template::Lines | Template::Grid) {
+    if matches!(t, Template::Lines | Template::Grid | Template::Narrow) {
         for y in steps(PAGE_H) {
             let _ = writeln!(out, "0 {y:.2} m {PAGE_W} {y:.2} l S");
         }
@@ -100,7 +108,7 @@ fn rules(out: &mut String, t: Template, paper: Rgba) {
     }
 }
 
-pub fn pdf(n: &Note, text: &Text, dir: &Path) -> io::Result<Vec<u8>> {
+pub fn pdf(n: &Note, text: &Text, sums: bool, dir: &Path) -> io::Result<Vec<u8>> {
     let mut p = Pdf { bytes: b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec(), offsets: Vec::new() };
     // Objects 1 and 2 point forward to the rest.
     p.add("<</Type/Catalog/Pages 2 0 R>>", None);
@@ -159,14 +167,49 @@ pub fn pdf(n: &Note, text: &Text, dir: &Path) -> io::Result<Vec<u8>> {
         }
         for s in n.live_items().filter(|s| here(&s.bounds)) {
             match &s.body {
-                Body::Words { text: t, size, color, bold } => {
-                    let (face, font) = if *bold { (Face::SemiBold, "F2") } else { (Face::Regular, "F1") };
-                    let _ = writeln!(out, "{} rg", rgb_of(seen(*color, paper)));
-                    for (k, line) in text.wrap(face, *size, t, s.bounds.w).iter().enumerate() {
-                        let y = s.bounds.y - top + k as f32 * size * 1.35 + size;
-                        let _ = write!(out, "BT /{font} {:.2} Tf 1 0 0 -1 {:.2} {y:.2} Tm ", size * 0.96, s.bounds.x);
-                        words(&mut out, line);
+                Body::Words { text: t, size, color, look, ticks } => {
+                    let font = if look.bold { "F2" } else { "F1" };
+                    let c = seen(*color, paper);
+                    let say = |out: &mut String, font: &str, x: f32, y: f32, c: Rgba, s: &str| {
+                        let _ = write!(out, "{} rg BT /{font} {:.2} Tf 1 0 0 -1 {x:.2} {y:.2} Tm ", rgb_of(c), size * 0.96);
+                        words(out, s);
                         out.push_str(" Tj ET\n");
+                    };
+                    let mut ticked = false;
+                    for (k, r) in set::runs(text, t, *size, look, *ticks, s.bounds.w, sums).iter().enumerate() {
+                        let y = s.bounds.y - top + k as f32 * size * LEAD;
+                        let (left, x) = (s.bounds.x, s.bounds.x + r.x);
+                        if look.fill && r.w > 0.0 {
+                            let f = if dark(paper) { mix(MARKERS[0], paper, 0.7) } else { MARKERS[0] };
+                            let _ = writeln!(out, "{} rg {:.2} {:.2} {:.2} {:.2} re f", rgb_of(f), x - 4.0, y + size * 0.1, r.w + 8.0, size * 1.2);
+                        }
+                        match r.mark {
+                            Mark::None => {}
+                            Mark::Dot => {
+                                let (x, y) = (left + size * 0.6, y + size * 0.66);
+                                let _ = writeln!(out, "{} RG {:.2} w {x:.2} {y:.2} m {:.2} {y:.2} l S", rgb_of(c), size * 0.26, x + 0.01);
+                            }
+                            Mark::Number(n) => say(&mut out, font, left + size * 0.1, y + size, c, &format!("{n}.")),
+                            Mark::Check(on) => {
+                                ticked = on;
+                                let (b, d) = (left + size * 0.08, size * 0.86);
+                                let _ = writeln!(out, "{} RG {:.2} w {b:.2} {:.2} {d:.2} {d:.2} re S", rgb_of(c), size * 0.07, y + size * 0.24);
+                                if on {
+                                    let _ = writeln!(out, "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S", b + d * 0.2, y + size * 0.7, b + d * 0.42, y + size * 0.9, b + d * 0.8, y + size * 0.45);
+                                }
+                            }
+                        }
+                        let c = if ticked { mix(c, paper, 0.5) } else { c };
+                        say(&mut out, font, x, y + size, c, &r.text);
+                        for (on, at) in [(look.under, 1.12), (look.strike || ticked, 0.68)] {
+                            if on && r.w > 0.0 {
+                                let y = y + size * at;
+                                let _ = writeln!(out, "{} RG {:.2} w {x:.2} {y:.2} m {:.2} {y:.2} l S", rgb_of(c), size * 0.06, x + r.w);
+                            }
+                        }
+                        if let Some(sum) = &r.sum {
+                            say(&mut out, "F2", x + r.w + size * 0.3, y + size, OK, sum);
+                        }
                     }
                 }
                 Body::Ink { points, nib: Nib::Marker, color } => {

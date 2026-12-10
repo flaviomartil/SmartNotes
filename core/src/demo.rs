@@ -2,7 +2,7 @@
 //! Everything here is made up: no real handwriting, and no real checker.
 use crate::draw::rect;
 use crate::hand::write;
-use crate::model::{Body, Id, Item, Nib, Note, Page, Point, Question, Reading, Script, Template};
+use crate::model::{Body, Id, Item, Look, Nib, Note, Page, Point, Question, Reading, Script, Template};
 use crate::shapes::{stretch, Shape};
 use crate::store::{now, Folder, Shelf};
 use crate::theme::*;
@@ -37,7 +37,7 @@ struct Draft(Note);
 
 impl Draft {
     fn new(id: Id, name: &str, color: Rgba, folder: Option<Id>) -> Self {
-        Draft(Note { folder, edited: now() - id * 31_000, ..Note::blank(id, name, color) })
+        Draft(Note { folder, edited: now() - id * 31_000, made: now() - id * 90_000, ..Note::blank(id, name, color) })
     }
     fn paper(mut self, t: Template, tint: u8) -> Self {
         (self.0.template, self.0.tint) = (t, tint);
@@ -46,7 +46,7 @@ impl Draft {
     /// A question whose finished form is `lines`, with the first `written` already on the page.
     fn ask(mut self, f: [f32; 4], lines: &[&str], written: usize) -> Self {
         let frame = rect(f[0], f[1], f[2], f[3]);
-        let script = Script { lines: lines.iter().map(|l| count(l)).collect(), hint: String::new(), ignored: false };
+        let script = Script { lines: lines.iter().map(|l| count(l)).collect(), hint: String::new(), answer: String::new(), ignored: false };
         self.0.questions.push(Question { frame, alive: true, script: Some(script) });
         for (i, l) in lines.iter().take(written).enumerate() {
             self = self.put(strokes(l, f[0] + 84.0, f[1] + 92.0 + i as f32 * STEP, i, None));
@@ -68,7 +68,7 @@ impl Draft {
     }
     fn typed(mut self, text: &str, x: f32, y: f32, size: f32, color: Rgba, bold: bool) -> Self {
         let lines = text.split('\n').count() as f32;
-        self.0.place(Item::new(Body::Words { text: text.into(), size, color, bold }, rect(x, y, 600.0, lines * size * 1.35)));
+        self.0.place(Item::new(Body::Words { text: text.into(), size, color, look: Look { bold, ..Default::default() }, ticks: 0 }, rect(x, y, 600.0, lines * size * 1.35)));
         self
     }
     fn shape(self, kind: Shape, a: [f32; 2], b: [f32; 2], r: f32, color: Rgba) -> Self {
@@ -98,7 +98,8 @@ pub fn equations() -> Note {
         .ask([44.0, 394.0, 424.0, 228.0], &["x²−9=0", "x=3"], 1)
         .put(strokes(SLIP, FIX[0] + 84.0, FIX[1] + 92.0 + STEP, 1, Some(SLIP_AT)))
         .0;
-    n.questions[1].script.as_mut().unwrap().hint = "Look again at −2(x + 1).".into();
+    let s = n.questions[1].script.as_mut().unwrap();
+    (s.hint, s.answer) = ("Look again at −2(x + 1).".into(), "It should be x + 3 − 2x − 2 = 0.".into());
     (n.demo, n.starred) = (true, true);
     n
 }
@@ -236,7 +237,7 @@ const PHYSICS: Id = 11;
 const PERSONAL: Id = 12;
 
 pub fn samples() -> (Shelf, Vec<Note>) {
-    let folder = |id, name: &str, color| Folder { id, name: name.into(), color };
+    let folder = |id, name: &str, color| Folder { id, name: name.into(), color, parent: None };
     let folders = vec![folder(MATH, "Math", COBALT), folder(PHYSICS, "Physics", AMBER), folder(PERSONAL, "Personal", PINK)];
     let mut notes = vec![equations(), derivatives(), circle(), forces(), week(), cells()];
     notes[1].pages.push(Page::default());

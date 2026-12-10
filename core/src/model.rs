@@ -36,10 +36,41 @@ pub struct Reading {
     pub wrong: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum List {
+    #[default]
+    None,
+    Dots,
+    Numbers,
+    Checks,
+}
+
+/// How a text box is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub bold: bool,
+    pub under: bool,
+    pub strike: bool,
+    /// Coloured behind.
+    pub fill: bool,
+    pub side: Side,
+    pub list: List,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Body {
     Ink { points: Vec<Point>, nib: Nib, color: Rgba },
-    Words { text: String, size: f32, color: Rgba, bold: bool },
+    /// `ticks` has a bit for each ticked line of a checklist.
+    Words { text: String, size: f32, color: Rgba, look: Look, ticks: u64 },
     Picture(Id),
 }
 
@@ -50,19 +81,27 @@ pub struct Item {
     pub alive: bool,
     pub question: Option<usize>,
     pub reading: Option<Reading>,
+    /// Which recording was running when it was made, and how far in.
+    pub heard: Option<(Id, f32)>,
 }
 
 impl Item {
     pub fn new(body: Body, bounds: Rect) -> Self {
-        Item { body, bounds, alive: true, question: None, reading: None }
+        Item { body, bounds, alive: true, question: None, reading: None, heard: None }
     }
     pub fn ink(points: Vec<Point>, nib: Nib, color: Rgba) -> Self {
-        let mut b: Option<Rect> = None;
-        for p in &points {
-            let r = rect(p.x, p.y, 0.0, 0.0);
-            b = Some(b.map_or(r, |b| b.union(&r)));
+        let b = around(&points);
+        Item::new(Body::Ink { points, nib, color }, b)
+    }
+    /// Turns ink about (ox, oy). Nothing else turns.
+    pub fn turn(&mut self, by: f32, ox: f32, oy: f32) {
+        let Body::Ink { points, .. } = &mut self.body else { return };
+        let (s, c) = by.sin_cos();
+        for p in points.iter_mut() {
+            let (x, y) = (p.x - ox, p.y - oy);
+            (p.x, p.y) = (ox + x * c - y * s, oy + x * s + y * c);
         }
-        Item::new(Body::Ink { points, nib, color }, b.unwrap_or_default())
+        self.bounds = around(points);
     }
     /// Pen strokes, which are what questions read.
     pub fn is_writing(&self) -> bool {
@@ -120,11 +159,21 @@ impl Item {
     }
 }
 
+fn around(points: &[Point]) -> Rect {
+    let mut b: Option<Rect> = None;
+    for p in points {
+        let r = rect(p.x, p.y, 0.0, 0.0);
+        b = Some(b.map_or(r, |b| b.union(&r)));
+    }
+    b.unwrap_or_default()
+}
+
 /// How many strokes each demo line has once it is finished, and its hint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Script {
     pub lines: Vec<usize>,
     pub hint: String,
+    pub answer: String,
     pub ignored: bool,
 }
 
@@ -155,6 +204,7 @@ pub struct Line {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub back: Option<Id>,
+    pub starred: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -164,6 +214,12 @@ pub enum Template {
     Dots,
     Lines,
     Grid,
+    Narrow,
+    Cornell,
+    Music,
+    Todo,
+    Columns,
+    Graph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +255,9 @@ pub struct Note {
     pub starred: bool,
     /// Seconds since 1970.
     pub edited: u64,
+    pub made: u64,
+    pub tags: Vec<String>,
+    pub locked: bool,
     pub trashed: Option<u64>,
     pub template: Template,
     pub tint: u8,
@@ -454,10 +513,13 @@ impl Note {
         n
     }
 
-    /// Text boxes and the name, for search.
+    /// Whether a search finds it. A locked note keeps what's in it to itself.
     pub fn mentions(&self, word: &str) -> bool {
         let word = word.trim().to_lowercase();
         let has = |s: &str| s.to_lowercase().contains(&word);
-        has(&self.name) || self.live_items().any(|i| matches!(&i.body, Body::Words { text, .. } if has(text)))
+        if has(&self.name) || self.tags.iter().any(|t| format!("#{t}").contains(&word)) {
+            return true;
+        }
+        !self.locked && self.live_items().any(|i| matches!(&i.body, Body::Words { text, .. } if has(text)))
     }
 }

@@ -1,9 +1,11 @@
 //! What the pen does with each tool.
 use crate::app::*;
-use crate::draw::{rect, Face, Rect};
+use crate::draw::{rect, Rect};
 use crate::model::{Body, Item, Nib, Note, Point, Undo, PAGE_W, STRIDE};
 use crate::shapes::{self, Shape};
+use crate::settings::Button;
 use crate::theme::Rgba;
+use crate::words::{self, LEAD};
 
 pub(crate) enum Live {
     Draw {
@@ -21,9 +23,17 @@ pub(crate) enum Live {
     Erase { gone: Vec<usize>, made: Vec<usize>, at: [f32; 2] },
     Loop(Vec<[f32; 2]>),
     /// Dragging or resizing what's selected.
-    Grab { from: [f32; 2], scale: bool, before: Vec<(usize, Item)> },
+    Grab { from: [f32; 2], grip: Grip, before: Vec<(usize, Item)> },
     Words { from: [f32; 2] },
     Frame { from: [f32; 2], to: [f32; 2] },
+}
+
+/// How a selection is being held.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Grip {
+    Move,
+    Scale,
+    Turn,
 }
 
 impl Live {
@@ -110,7 +120,14 @@ impl App {
     pub(crate) fn begin(&mut self, p: &Pointer) {
         let [x, y] = self.camera.to_world(p.x, p.y);
         let kit = self.shelf.kit;
-        let tool = if p.kind == Kind::Eraser { Tool::Eraser } else { self.tool };
+        let tool = match (p.kind, self.shelf.prefs.button) {
+            // Something the pen's button selected, taken hold of.
+            _ if self.selection.is_some() && self.on_selection(p.x, p.y) => Tool::Lasso,
+            (Kind::Eraser, _) | (Kind::Button, Button::Erase) => Tool::Eraser,
+            (Kind::Button, Button::Select) => Tool::Lasso,
+            (Kind::Button, Button::Highlight) => Tool::Marker,
+            _ => self.tool,
+        };
         if tool != Tool::Lasso {
             self.selection = None;
         }
@@ -133,7 +150,7 @@ impl App {
         let Some(live) = live else { return };
         let grab = matches!(live, Live::Grab { .. } | Live::Words { .. });
         self.live = Some((p.id, live));
-        if !grab {
+        if !grab && self.shelf.prefs.hide {
             self.chrome_at = None;
             self.chrome.go(0.0, self.now, 0.16);
         }
@@ -148,7 +165,12 @@ impl App {
         if let Some(s) = self.selection.as_ref().filter(|_| self.on_selection(p.x, p.y)) {
             let n = self.note()?;
             let before = s.ids.iter().map(|&i| (i, n.items[i].clone())).collect();
-            return Some(Live::Grab { from: [x, y], scale: self.on_corner(p.x, p.y), before });
+            let grip = match () {
+                _ if self.on_corner(p.x, p.y) => Grip::Scale,
+                _ if self.on_turner(p.x, p.y) => Grip::Turn,
+                _ => Grip::Move,
+            };
+            return Some(Live::Grab { from: [x, y], grip, before });
         }
         self.selection = None;
         Some(Live::Loop(vec![[x, y]]))
@@ -162,13 +184,22 @@ impl App {
         })
     }
 
+    /// On the corner that turns it, which only ink has.
+    fn on_turner(&self, x: f32, y: f32) -> bool {
+        let (Some(s), Some(n)) = (&self.selection, self.note()) else { return false };
+        let b = self.camera.to_screen(s.bounds.grow(10.0));
+        (x - b.x).hypot(y - b.bottom()) < 26.0 && s.ids.iter().all(|&i| matches!(n.items[i].body, Body::Ink { .. }))
+    }
+
     pub(crate) fn on_selection(&self, x: f32, y: f32) -> bool {
-        self.on_corner(x, y) || self.selection.as_ref().is_some_and(|s| self.camera.to_screen(s.bounds.grow(16.0)).has(x, y))
+        self.on_corner(x, y) || self.on_turner(x, y) || self.selection.as_ref().is_some_and(|s| self.camera.to_screen(s.bounds.grow(16.0)).has(x, y))
     }
 
     pub(crate) fn extend(&mut self, p: &Pointer) {
         let [x, y] = self.camera.to_world(p.x, p.y);
         let (gap, kit, now) = (self.gap(), self.shelf.kit, self.now);
+        // The line follows behind an unsteady pen, and catches up as it lifts.
+        let pull = if p.phase == Phase::Up { 1.0 } else { [1.0, 0.5, 0.25][self.shelf.prefs.steady as usize % 3] };
         self.dirty = true;
         let Some((_, live)) = &mut self.live else { return };
         match live {
@@ -180,6 +211,8 @@ impl App {
                     return;
                 }
                 let q = points[points.len() - 1];
+                let pull = if *nib == Nib::Marker && kit.straight { 1.0 } else { pull };
+                let (x, y) = (q.x + (x - q.x) * pull, q.y + (y - q.y) * pull);
                 let d = [x - q.x, y - q.y];
                 if d[0].hypot(d[1]) <= 0.35 {
                     return;
@@ -203,17 +236,27 @@ impl App {
             Live::Shape { to, .. } | Live::Frame { to, .. } => *to = [x, y],
             Live::Loop(path) => path.push([x, y]),
             Live::Words { .. } => {}
-            Live::Grab { from, scale, before } => {
-                let (from, scale) = (*from, *scale);
+            Live::Grab { from, grip, before } => {
+                let (from, grip) = (*from, *grip);
                 let moved: Vec<(usize, Item)> = {
                     let mut b = before[0].1.bounds;
                     before.iter().for_each(|i| b = b.union(&i.1.bounds));
                     let k = ((x - b.x).hypot(y - b.y) / (from[0] - b.x).hypot(from[1] - b.y).max(1.0)).clamp(0.1, 8.0);
+                    let mid = [b.x + b.w / 2.0, b.y + b.h / 2.0];
+                    let angle = |p: [f32; 2]| (p[1] - mid[1]).atan2(p[0] - mid[0]);
+                    let turn = angle([x, y]) - angle(from);
+                    // Settles on a straight quarter turn when close to one.
+                    let quarter = (turn / std::f32::consts::FRAC_PI_2).round() * std::f32::consts::FRAC_PI_2;
+                    let turn = if (turn - quarter).abs() < 0.04 { quarter } else { turn };
                     before
                         .iter()
                         .map(|(i, item)| {
                             let mut item = item.clone();
-                            if scale { item.scale(k, b.x, b.y) } else { item.shift(x - from[0], y - from[1]) }
+                            match grip {
+                                Grip::Scale => item.scale(k, b.x, b.y),
+                                Grip::Turn => item.turn(turn, mid[0], mid[1]),
+                                Grip::Move => item.shift(x - from[0], y - from[1]),
+                            }
                             (*i, item)
                         })
                         .collect()
@@ -251,6 +294,9 @@ impl App {
         for k in 0..n.items.len() {
             let s = &n.items[k];
             let Body::Ink { points, nib, color } = &s.body else { continue };
+            if kit.rub_marker && *nib != Nib::Marker {
+                continue;
+            }
             let [mx, my] = s.middle();
             let y = y - gap.shift(s.question, mx, my);
             if !s.alive || !s.touches(x, y, reach) {
@@ -258,7 +304,7 @@ impl App {
             }
             let pieces = if kit.rub {
                 match shapes::rub(points, x, y, reach) {
-                    Some(v) => v.into_iter().map(|p| Item { question: s.question, reading: s.reading, ..Item::ink(p, *nib, *color) }).collect(),
+                    Some(v) => v.into_iter().map(|p| Item { question: s.question, reading: s.reading, heard: s.heard, ..Item::ink(p, *nib, *color) }).collect(),
                     None => continue,
                 }
             } else {
@@ -318,13 +364,14 @@ impl App {
         let Some((_, live)) = self.live.take() else { return };
         self.chrome_at = Some(self.now + CHROME_BACK);
         let (kit, tool) = (self.shelf.kit, self.tool);
+        let heard = self.recording.map(|(id, since)| (id, (self.now - since) as f32));
         let Some(n) = self.note_mut() else { return };
         match live {
             Live::Draw { mut points, nib, color, dy, .. } => {
-                if tool == Tool::Shape {
+                if tool == Tool::Shape && nib != Nib::Marker {
                     points = shapes::tidy(&points).unwrap_or(points);
                 }
-                let mut s = Item::ink(points, nib, color);
+                let mut s = Item { heard, ..Item::ink(points, nib, color) };
                 s.shift(0.0, -dy);
                 n.add(s);
                 self.ink_changed();
@@ -345,7 +392,7 @@ impl App {
                     self.ink_changed();
                 }
             }
-            Live::Grab { before, from: _, scale: _ } => {
+            Live::Grab { before, .. } => {
                 if before.iter().any(|(i, b)| n.items[*i] != *b) {
                     n.record(Undo::Swap(before));
                     n.adopt();
@@ -357,7 +404,9 @@ impl App {
             Live::Words { from } => {
                 self.chrome_at = None;
                 let [x, y] = self.camera.to_world(from[0], from[1]);
-                self.words_at(x, y);
+                if !self.tick_at(x, y) {
+                    self.words_at(x, y);
+                }
             }
             Live::Frame { from, to } => {
                 n.frame(Self::framed(from, to));
@@ -426,7 +475,7 @@ impl App {
 
     pub(crate) fn copy_selected(&mut self) {
         let (Some(s), Some(n)) = (&self.selection, self.note()) else { return };
-        self.clipboard = s.ids.iter().map(|&i| Item { reading: None, question: None, ..n.items[i].clone() }).collect();
+        self.clipboard = s.ids.iter().map(|&i| Item { reading: None, question: None, heard: None, ..n.items[i].clone() }).collect();
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -482,8 +531,8 @@ impl App {
             Some(k) => (k, Some(Box::new(n.items[k].clone()))),
             None => {
                 let x = x.clamp(16.0, PAGE_W - 160.0);
-                let bounds = rect(x, y - size * 0.7, (PAGE_W - 32.0 - x).min(560.0), size * 1.35);
-                let body = Body::Words { text: String::new(), size, color: kit.color, bold: kit.bold };
+                let bounds = rect(x, y - size * 0.7, (PAGE_W - 32.0 - x).min(560.0), size * LEAD);
+                let body = Body::Words { text: String::new(), size, color: kit.color, look: kit.look, ticks: 0 };
                 (n.place(Item::new(body, bounds)), None)
             }
         };
@@ -501,12 +550,33 @@ impl App {
     pub(crate) fn set_words(&mut self, k: usize, new: String) {
         let Screen::Note(i) = self.screen else { return };
         let item = &mut self.notes[i].items[k];
-        if let Body::Words { text, size, bold, .. } = &mut item.body {
+        if let Body::Words { text, size, look, ticks, .. } = &mut item.body {
             *text = new;
-            let face = if *bold { Face::SemiBold } else { Face::Regular };
-            item.bounds.h = self.scene.text.wrap(face, *size, text, item.bounds.w).len() as f32 * *size * 1.35;
+            let lines = text.split('\n').count() as u32;
+            // Lines that went take their ticks with them.
+            *ticks &= u64::MAX.checked_shr(64u32.saturating_sub(lines)).unwrap_or(0);
+            item.bounds.h = words::runs(&self.scene.text, text, *size, look, *ticks, item.bounds.w, false).len() as f32 * *size * LEAD;
         }
         self.touch(i);
+    }
+
+    /// Ticks the checklist box here, if there is one.
+    pub(crate) fn tick_at(&mut self, x: f32, y: f32) -> bool {
+        let Screen::Note(i) = self.screen else { return false };
+        let n = &mut self.notes[i];
+        let t = &self.scene.text;
+        let found = (0..n.items.len()).rev().filter(|&k| n.items[k].alive).find_map(|k| match &n.items[k].body {
+            Body::Words { text, size, look, .. } => words::check_at(t, text, *size, look, &n.items[k].bounds, x, y).map(|line| (k, line)),
+            _ => None,
+        });
+        let Some((k, line)) = found else { return false };
+        let was = n.items[k].clone();
+        if let Body::Words { ticks, .. } = &mut n.items[k].body {
+            *ticks ^= 1 << line;
+        }
+        n.record(Undo::Swap(vec![(k, was)]));
+        self.ink_changed();
+        true
     }
 
     /// Applies the tool's size, weight and colour to the box being edited.
@@ -514,8 +584,8 @@ impl App {
         let kit = self.shelf.kit;
         let Some(Typing { field: Field::Words(k, _), text }) = &self.typing else { return };
         let (k, text) = (*k, text.clone());
-        if let Some(Body::Words { size, color, bold, .. }) = self.note_mut().map(|n| &mut n.items[k].body) {
-            (*size, *color, *bold) = (WORD_SIZES[kit.words as usize], kit.color, kit.bold);
+        if let Some(Body::Words { size, color, look, .. }) = self.note_mut().map(|n| &mut n.items[k].body) {
+            (*size, *color, *look) = (WORD_SIZES[kit.words as usize], kit.color, kit.look);
         }
         self.set_words(k, text);
     }

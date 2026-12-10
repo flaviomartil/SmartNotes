@@ -22,7 +22,7 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
         System.loadLibrary("smartnotes");
     }
 
-    private static final int FINGER = 0, PEN = 1, ERASER = 2, MOUSE = 3;
+    private static final int FINGER = 0, PEN = 1, ERASER = 2, MOUSE = 3, BUTTON = 4;
     private static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
 
     static native void surface(Surface s, int w, int h, float density);
@@ -30,7 +30,10 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
     static native void touch(int id, int kind, int phase, float x, float y, float pressure, float age);
     static native void hover();
     static native boolean back();
+    /** Going out of view. Waits until everything is on disk. */
     static native void save();
+    static native void show();
+    static native void night(boolean on);
     static native void key(int c);
     static native void done(int what, long id, int count);
     static native long next();
@@ -38,6 +41,8 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
     // Both directions. lib.rs has the same numbers.
     static final int KEYBOARD = 1, PICTURE = 2, PDF = 3, EXPORT = 4;
     static final int RECORD = 5, STOP_RECORDING = 6, PLAY = 7, STOP_PLAYING = 8;
+    static final int SHARE = 9, PRINT = 10, SHOT = 11, CAMERA = 12, BACKUP = 13, RESTORE = 14;
+    static final int OWNER = 15, AWAKE = 16, DARK = 17;
 
     private static final int BACKSPACE = 8, ESCAPE = 27;
 
@@ -220,7 +225,8 @@ final class Pad extends SurfaceView implements SurfaceHolder.Callback {
     private static int kind(MotionEvent e, int i) {
         switch (e.getToolType(i)) {
             case MotionEvent.TOOL_TYPE_STYLUS:
-                return (e.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ? ERASER : PEN;
+                // What the button does is a setting, so Rust decides.
+                return (e.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 ? BUTTON : PEN;
             case MotionEvent.TOOL_TYPE_ERASER:
                 return ERASER;
             case MotionEvent.TOOL_TYPE_MOUSE:

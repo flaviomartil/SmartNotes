@@ -14,10 +14,13 @@ A fast handwritten notes app for Android tablets.
 | Draw shapes | Draw one roughly and it comes out tidy, or pick one and drag |
 | Select | Circle anything to move, resize, recolour, copy or paste it |
 | Type | Text boxes in four sizes, plain or bold |
-| Add | Pictures, PDFs to write on, and sound recordings |
-| Pages | Dots, lines, grid or blank, on five papers. Add, copy, reorder, delete |
-| Organize | Folders, favorites, search, and a trash that gives notes back |
-| Share | Save a note as a PDF that stays sharp at any size |
+| Add | Pictures, photos from the camera, PDFs to write on, and sound recordings |
+| Pages | Ten kinds of paper in five colours. Add, copy, reorder, delete |
+| Organize | Folders, tags, favorites, search, and a trash that gives notes back |
+| Share | Save, share or print a note as a PDF, or save a page as a picture |
+| Lock | Keep notes behind a PIN. Forgot it? Your tablet's own lock resets it |
+| Back up | All your notes in one file, and back again without doubling up |
+| Settings | Light, dark or match the tablet, what the pen's button does, steadier lines, paper for new notes, and more |
 
 Notes save themselves on the tablet. Nothing is sent anywhere.
 
@@ -30,7 +33,7 @@ questions and tap a number to work on one at a time.
   are a scripted demo. The app can't read handwriting, so your own lines stay
   grey. [The plan](docs/backend.md).
 - **Searching handwriting.** Search finds note names and typed words.
-- Locking a note, and syncing between devices.
+- Syncing between devices.
 
 ## Gestures
 
@@ -38,7 +41,7 @@ questions and tap a number to work on one at a time.
 |---|---|
 | Move around | One finger to scroll, two to zoom |
 | Undo, redo | Two-finger tap, three-finger tap |
-| Erase quickly | Hold the pen's button |
+| Erase quickly | Hold the pen's button (or choose what it does in Settings) |
 | Straighten a line | Hold the pen still at the end of it |
 | A note's menu | Hold the note |
 | Paste | Hold a finger on the page |

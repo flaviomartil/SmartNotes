@@ -1,18 +1,31 @@
 //! Notes on disk: one file each, replaced whole so a crash can't leave half a note.
 use crate::app::Kit;
 use crate::model::{Id, Note};
+use crate::settings::Prefs;
 use crate::theme::Rgba;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const SHELF: &str = "library.json";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Folder {
     pub id: Id,
     pub name: String,
     pub color: Rgba,
+    /// The folder it's inside.
+    pub parent: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Sort {
+    #[default]
+    Edited,
+    Made,
+    Name,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -25,12 +38,16 @@ pub enum View {
 
 /// Everything the library remembers besides the notes.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Shelf {
     pub folders: Vec<Folder>,
     pub next: Id,
     pub view: View,
-    pub by_name: bool,
+    pub sort: Sort,
+    /// The other way round.
+    pub flipped: bool,
     pub kit: Kit,
+    pub prefs: Prefs,
 }
 
 pub fn asset(dir: &Path, id: Id) -> PathBuf {
@@ -41,31 +58,46 @@ fn note_file(dir: &Path, id: Id) -> PathBuf {
     dir.join(format!("note-{id}.bin"))
 }
 
-fn write<T: Serialize>(path: &Path, what: &T) -> io::Result<()> {
-    let mut bytes = vec![VERSION];
-    bytes.extend(postcard::to_stdvec(what).map_err(io::Error::other)?);
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let fresh = path.with_extension("new");
     fs::write(&fresh, bytes)?;
     fs::rename(fresh, path)
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
+fn read_note(path: &Path) -> Option<Note> {
     let bytes = fs::read(path).ok()?;
-    match bytes.split_first() {
-        Some((&VERSION, rest)) => postcard::from_bytes(rest).ok(),
+    match bytes.split_first()? {
+        (&VERSION, rest) => postcard::from_bytes(rest).ok(),
+        (1, rest) => postcard::from_bytes::<old::Note>(rest).ok().map(Note::from),
+        _ => None,
+    }
+}
+
+fn read_shelf(dir: &Path) -> Option<Shelf> {
+    if let Ok(b) = fs::read(dir.join(SHELF)) {
+        let shelf = serde_json::from_slice(&b).ok();
+        if shelf.is_none() {
+            // As with notes, keep what can't be read.
+            let _ = fs::rename(dir.join(SHELF), dir.join("library.unreadable"));
+        }
+        return shelf;
+    }
+    let bytes = fs::read(dir.join("shelf.bin")).ok()?;
+    match bytes.split_first()? {
+        (1, rest) => postcard::from_bytes::<old::Shelf>(rest).ok().map(Shelf::from),
         _ => None,
     }
 }
 
 pub fn load(dir: &Path) -> io::Result<Option<(Shelf, Vec<Note>)>> {
     fs::create_dir_all(dir)?;
-    let shelf: Option<Shelf> = read(&dir.join("shelf.bin"));
+    let shelf = read_shelf(dir);
     let mut notes = Vec::new();
     for e in fs::read_dir(dir)?.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with("note-") && name.ends_with(".bin") {
-            match read::<Note>(&path) {
+            match read_note(&path) {
                 Some(n) => notes.push(n),
                 // Keep what we can't read, out of the way.
                 None => fs::rename(&path, path.with_extension("unreadable"))?,
@@ -82,27 +114,250 @@ pub fn load(dir: &Path) -> io::Result<Option<(Shelf, Vec<Note>)>> {
 }
 
 pub fn save_shelf(dir: &Path, s: &Shelf) -> io::Result<()> {
-    write(&dir.join("shelf.bin"), s)
+    write(&dir.join(SHELF), &serde_json::to_vec_pretty(s).map_err(io::Error::other)?)
 }
 
 pub fn save_note(dir: &Path, n: &Note) -> io::Result<()> {
-    write(&note_file(dir, n.id), &n.tidy())
+    let mut bytes = vec![VERSION];
+    bytes.extend(postcard::to_stdvec(&n.tidy()).map_err(io::Error::other)?);
+    write(&note_file(dir, n.id), &bytes)
+}
+
+fn pictures(n: &Note) -> Vec<Id> {
+    use crate::model::Body;
+    let on = n.items.iter().filter_map(|i| if let Body::Picture(id) = i.body { Some(id) } else { None });
+    n.pages.iter().filter_map(|p| p.back).chain(on).collect()
+}
+
+fn clip(dir: &Path, id: Id) -> PathBuf {
+    dir.join(format!("clip-{id}.m4a"))
 }
 
 /// Deletes a note and its pictures and recordings, keeping any another note uses.
 pub fn remove(dir: &Path, n: &Note, others: &[Note]) {
-    use crate::model::Body;
-    let pictures = |n: &Note| -> Vec<Id> {
-        let on = n.items.iter().filter_map(|i| if let Body::Picture(id) = i.body { Some(id) } else { None });
-        n.pages.iter().filter_map(|p| p.back).chain(on).collect()
-    };
     let kept: Vec<Id> = others.iter().flat_map(pictures).chain(others.iter().flat_map(|o| o.clips.iter().map(|c| c.id))).collect();
     let _ = fs::remove_file(note_file(dir, n.id));
     for id in pictures(n).into_iter().filter(|i| !kept.contains(i)) {
         let _ = fs::remove_file(asset(dir, id));
     }
     for c in n.clips.iter().filter(|c| !kept.contains(&c.id)) {
-        let _ = fs::remove_file(dir.join(format!("clip-{}.m4a", c.id)));
+        let _ = fs::remove_file(clip(dir, c.id));
+    }
+}
+
+/// Brings notes from a backup unpacked in `from` into `dir`, beside the ones
+/// already there. Returns the ones that are new.
+pub fn restore(dir: &Path, from: &Path, shelf: &mut Shelf, have: &[Note]) -> io::Result<Vec<Note>> {
+    use crate::model::Body;
+    let (theirs, notes) = load(from)?.ok_or_else(|| io::Error::other("not a backup"))?;
+    let mut folders: Vec<(Id, Id)> = Vec::new();
+    let mut made = Vec::new();
+    for mut n in notes {
+        let same = |o: &Note| o.name == n.name && o.pages == n.pages && o.clips == n.clips && o.live_items().eq(n.live_items());
+        if have.iter().any(same) {
+            continue;
+        }
+        let fresh = |shelf: &mut Shelf| {
+            shelf.next += 1;
+            shelf.next
+        };
+        // Their numbers may mean something else here, so everything gets a new one.
+        let mut swaps: Vec<(Id, Id)> = Vec::new();
+        for old in pictures(&n) {
+            if swaps.iter().all(|s| s.0 != old) {
+                let id = fresh(shelf);
+                // A missing picture isn't worth losing the note over.
+                let _ = fs::copy(asset(from, old), asset(dir, id));
+                swaps.push((old, id));
+            }
+        }
+        let new = |old: Id| swaps.iter().find(|s| s.0 == old).map_or(old, |s| s.1);
+        n.pages.iter_mut().for_each(|p| p.back = p.back.map(new));
+        for i in &mut n.items {
+            if let Body::Picture(id) = &mut i.body {
+                *id = new(*id);
+            }
+        }
+        for k in 0..n.clips.len() {
+            let (old, id) = (n.clips[k].id, fresh(shelf));
+            let _ = fs::copy(clip(from, old), clip(dir, id));
+            n.clips[k].id = id;
+            n.items.iter_mut().filter_map(|i| i.heard.as_mut()).filter(|h| h.0 == old).for_each(|h| h.0 = id);
+        }
+        if let Some(f) = n.folder.and_then(|f| theirs.folders.iter().find(|o| o.id == f)) {
+            let known = folders.iter().find(|k| k.0 == f.id).map(|k| k.1);
+            let id = known.or_else(|| shelf.folders.iter().find(|o| o.name == f.name).map(|o| o.id)).unwrap_or_else(|| {
+                let id = fresh(shelf);
+                shelf.folders.push(Folder { id, parent: None, ..f.clone() });
+                id
+            });
+            folders.push((f.id, id));
+            n.folder = Some(id);
+        }
+        n.id = fresh(shelf);
+        n.unsaved = true;
+        made.push(n);
+    }
+    Ok(made)
+}
+
+/// How much room the notes take up, in bytes.
+pub fn room(dir: &Path) -> u64 {
+    fs::read_dir(dir).map_or(0, |d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
+}
+
+/// How things were kept before version 2.
+mod old {
+    use crate::app;
+    use crate::draw::Rect;
+    use crate::model::{self, Clip, Id, Nib, Point, Reading, Template};
+    use crate::shapes::Shape;
+    use crate::store::View;
+    use crate::theme::Rgba;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    enum Body {
+        Ink { points: Vec<Point>, nib: Nib, color: Rgba },
+        Words { text: String, size: f32, color: Rgba, bold: bool },
+        Picture(Id),
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        body: Body,
+        bounds: Rect,
+        alive: bool,
+        question: Option<usize>,
+        reading: Option<Reading>,
+    }
+    #[derive(Deserialize)]
+    struct Script {
+        lines: Vec<usize>,
+        hint: String,
+        ignored: bool,
+    }
+    #[derive(Deserialize)]
+    struct Question {
+        frame: Rect,
+        alive: bool,
+        script: Option<Script>,
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        back: Option<Id>,
+    }
+    #[derive(Deserialize)]
+    pub struct Note {
+        id: Id,
+        name: String,
+        color: Rgba,
+        folder: Option<Id>,
+        starred: bool,
+        edited: u64,
+        trashed: Option<u64>,
+        template: Template,
+        tint: u8,
+        demo: bool,
+        pages: Vec<Page>,
+        items: Vec<Item>,
+        questions: Vec<Question>,
+        clips: Vec<Clip>,
+    }
+
+    impl From<Note> for model::Note {
+        fn from(n: Note) -> Self {
+            let item = |i: Item| model::Item {
+                body: match i.body {
+                    Body::Ink { points, nib, color } => model::Body::Ink { points, nib, color },
+                    Body::Words { text, size, color, bold } => model::Body::Words { text, size, color, look: model::Look { bold, ..Default::default() }, ticks: 0 },
+                    Body::Picture(id) => model::Body::Picture(id),
+                },
+                bounds: i.bounds,
+                alive: i.alive,
+                question: i.question,
+                reading: i.reading,
+                heard: None,
+            };
+            let script = |s: Script| model::Script { lines: s.lines, hint: s.hint, answer: String::new(), ignored: s.ignored };
+            model::Note {
+                id: n.id,
+                name: n.name,
+                color: n.color,
+                folder: n.folder,
+                starred: n.starred,
+                edited: n.edited,
+                made: n.edited,
+                trashed: n.trashed,
+                template: n.template,
+                tint: n.tint,
+                demo: n.demo,
+                pages: n.pages.into_iter().map(|p| model::Page { back: p.back, starred: false }).collect(),
+                items: n.items.into_iter().map(item).collect(),
+                questions: n.questions.into_iter().map(|q| model::Question { frame: q.frame, alive: q.alive, script: q.script.map(script) }).collect(),
+                clips: n.clips,
+                ..Default::default()
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Folder {
+        id: Id,
+        name: String,
+        color: Rgba,
+    }
+    #[derive(Deserialize)]
+    struct Kit {
+        nib: Nib,
+        color: Rgba,
+        sizes: [u8; 4],
+        marker: Rgba,
+        marker_size: u8,
+        straight: bool,
+        rub: bool,
+        rub_size: u8,
+        lasso_box: bool,
+        shape: Shape,
+        words: u8,
+        bold: bool,
+        finger: bool,
+    }
+    #[derive(Deserialize)]
+    pub struct Shelf {
+        folders: Vec<Folder>,
+        next: Id,
+        view: View,
+        by_name: bool,
+        kit: Kit,
+    }
+
+    impl From<Shelf> for super::Shelf {
+        fn from(s: Shelf) -> Self {
+            let k = s.kit;
+            super::Shelf {
+                folders: s.folders.into_iter().map(|f| super::Folder { id: f.id, name: f.name, color: f.color, parent: None }).collect(),
+                next: s.next,
+                view: s.view,
+                sort: if s.by_name { super::Sort::Name } else { super::Sort::Edited },
+                kit: app::Kit {
+                    nib: k.nib,
+                    color: k.color,
+                    sizes: k.sizes,
+                    marker: k.marker,
+                    marker_size: k.marker_size,
+                    straight: k.straight,
+                    rub: k.rub,
+                    rub_size: k.rub_size,
+                    lasso_box: k.lasso_box,
+                    shape: k.shape,
+                    words: k.words,
+                    look: model::Look { bold: k.bold, ..Default::default() },
+                    finger: k.finger,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }
     }
 }
 
@@ -172,7 +427,14 @@ pub fn when(t: u64) -> String {
             format!("{}:{m:02} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" })
         }
         1 => "Yesterday".into(),
-        _ => {
+        _ => date(t),
+    }
+}
+
+/// "Dec 3", with the year if it's not recent.
+pub fn date(t: u64) -> String {
+    let day = (t as i64 + zone() * 60).div_euclid(86400);
+    let today = (now() as i64 + zone() * 60).div_euclid(86400);
             // Howard Hinnant's days-to-date.
             let z = day + 719468;
             let era = z.div_euclid(146097);
@@ -185,8 +447,6 @@ pub fn when(t: u64) -> String {
             let y = yoe + era * 400 + (m <= 2) as i64;
             let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1];
             if today - day < 300 { format!("{name} {d}") } else { format!("{name} {d}, {y}") }
-        }
-    }
 }
 
 pub fn length(seconds: u32) -> String {

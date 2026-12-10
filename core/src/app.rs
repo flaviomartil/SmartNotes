@@ -2,9 +2,13 @@
 //! Shells call `pointer` and `key`, then `frame`, then sleep until `wake`.
 use crate::demo::{self, Step};
 use crate::draw::{rect, Camera, Rect, Scene, Shape as Mark};
-use crate::model::{page_at, Clip, Id, Item, Nib, Note, State, Template, Undo, PAGE_W, STRIDE};
+use crate::lock::Pad;
+use crate::model::{page_at, Body, Clip, Id, Item, Look, Nib, Note, State, Template, Undo, PAGE_W, STRIDE};
+use crate::settings::{Set, Theme, Topic};
 use crate::shapes::Shape;
-use crate::store::{self, Folder, Shelf, View};
+use crate::lock::Goal;
+use crate::settings::{Saved, MOST_PENS};
+use crate::store::{self, Folder, Shelf, Sort, View};
 use crate::theme::*;
 use crate::tools::{Gap, Live, Selection};
 use serde::{Deserialize, Serialize};
@@ -26,6 +30,8 @@ pub enum Kind {
     Eraser,
     Finger,
     Mouse,
+    /// A pen with its button held.
+    Button,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +67,7 @@ pub enum Tool {
 
 /// How the tools are set up. Remembered between launches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Kit {
     pub nib: Nib,
     pub color: Rgba,
@@ -71,10 +78,12 @@ pub struct Kit {
     pub straight: bool,
     pub rub: bool,
     pub rub_size: u8,
+    /// Only rub out highlighter.
+    pub rub_marker: bool,
     pub lasso_box: bool,
     pub shape: Shape,
     pub words: u8,
-    pub bold: bool,
+    pub look: Look,
     pub finger: bool,
 }
 
@@ -89,10 +98,11 @@ impl Default for Kit {
             straight: false,
             rub: false,
             rub_size: 1,
+            rub_marker: false,
             lasso_box: false,
             shape: Shape::Any,
             words: 1,
-            bold: false,
+            look: Look::default(),
             finger: false,
         }
     }
@@ -108,6 +118,8 @@ pub enum Section {
     All,
     Starred,
     Folder(Id),
+    /// One of `App::tags`.
+    Tag(usize),
     Trash,
 }
 
@@ -131,6 +143,21 @@ pub enum Menu {
     Page(usize),
     Sort,
     Bin,
+    /// Mixing a colour.
+    Colors,
+    Share,
+    Info(usize),
+    Ai,
+}
+
+/// Something worth asking about first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sure {
+    EmptyTrash,
+    Destroy(usize),
+    DropFolder(usize),
+    ResetSettings,
+    DropPin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,14 +166,18 @@ pub enum Hit {
     Drawer,
     Section(Section),
     NewFolder,
+    SubFolder(usize),
+    FolderColor(usize, u8),
     RenameFolder(usize),
     DropFolder(usize),
     Search,
     Look(View),
-    SortBy(bool),
     Card(usize),
     New,
     Select(usize),
+    /// Start picking, with none picked yet.
+    SelectNone,
+    PickAll,
     DoneSelecting,
     StarPicked,
     MovePicked,
@@ -161,6 +192,23 @@ pub enum Hit {
     Destroy(usize),
     MoveNote(usize),
     MoveTo(Option<Id>),
+    Tags(usize),
+    LockNote(usize),
+    ImportPdf,
+    // Settings
+    Settings(Topic),
+    Set(Set),
+    ChangePin,
+    DropPin,
+    Digit(u8),
+    DigitBack,
+    Forgot,
+    Backup,
+    Unpack,
+    ResetSettings,
+    PlayDemo,
+    /// Question `.1` of note `.0`.
+    GoQuestion(usize, usize),
     // Editor
     Home,
     Tool(Tool),
@@ -172,11 +220,20 @@ pub enum Hit {
     Straight(bool),
     Rub(bool),
     RubSize(u8),
+    RubMarker,
     ClearPage,
     LassoBox(bool),
     Shape(Shape),
     Words(u8),
     Bold,
+    Style(Look),
+    Ink(Rgba),
+    Dropper,
+    /// Dragged on, to mix a colour.
+    Hue,
+    Shade,
+    UsePen(u8),
+    SavePen,
     Undo,
     Redo,
     Replay,
@@ -192,12 +249,17 @@ pub enum Hit {
     PageUp(usize),
     PageDown(usize),
     PageGone(usize),
+    StarPage(usize),
     Template(Template),
     Tint(u8),
     Finger,
     Picture,
+    Camera,
     Pdf,
     Export,
+    Share,
+    Print,
+    SavePicture,
     Record,
     StopRecording,
     Clip(usize),
@@ -211,6 +273,7 @@ pub enum Hit {
     SelectAll,
     // Anywhere
     Menu(Menu),
+    Sure(Sure),
     Save,
     Dismiss,
     /// Covers the page, does nothing.
@@ -238,6 +301,7 @@ impl Area {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Screen {
     Library,
+    Settings,
     Note(usize),
 }
 
@@ -251,6 +315,23 @@ pub enum Ask {
     Pdf(Id),
     /// Offer this file to the person, under this name.
     Export(PathBuf, String),
+    /// Send this file somewhere else.
+    Share(PathBuf, String),
+    Print(PathBuf, String),
+    /// Offer page `.2` of this file as a picture.
+    Shot(PathBuf, String, usize),
+    /// Take a picture, then as for `Picture`.
+    Camera(Id),
+    /// Offer everything in the notes folder as one file.
+    Backup,
+    /// Unpack a chosen one into `restore` in the notes folder, then call `restored`.
+    Restore,
+    /// Check it's really them, then call `owner_here`.
+    Owner,
+    /// Keep the screen on.
+    Awake(bool),
+    /// The window's own bars should be dark.
+    Dark(bool),
     Record(Id),
     StopRecording,
     Play(Id),
@@ -264,6 +345,13 @@ pub struct Can {
     pub pdfs: bool,
     pub audio: bool,
     pub export: bool,
+    pub camera: bool,
+    /// Knows whether the tablet is in dark mode.
+    pub dark: bool,
+    pub awake: bool,
+    pub backup: bool,
+    /// Can check that it's really them, with the tablet's own lock.
+    pub owner: bool,
 }
 
 /// A value on its way somewhere.
@@ -300,7 +388,9 @@ impl Ease {
 pub(crate) enum Field {
     NoteName(usize),
     FolderName(usize),
-    NewFolder,
+    /// Inside another, if it says so.
+    NewFolder(Option<Id>),
+    Tags(usize),
     Search,
     /// A text box, and how it was before (None if it is new).
     Words(usize, Option<Box<Item>>),
@@ -343,6 +433,29 @@ pub struct App {
     pub reading: bool,
     pub panel: bool,
     pub can: Can,
+    /// Which page of the settings, and how far down it.
+    pub topic: Topic,
+    pub(crate) topic_y: f32,
+    pub(crate) topic_tall: f32,
+    /// The note settings were opened from.
+    came: Option<usize>,
+    /// The last switch flipped, on its way over.
+    pub(crate) flip: Option<(Set, Ease)>,
+    pub(crate) side_y: f32,
+    pub(crate) side_tall: f32,
+    pub(crate) side_w: f32,
+    pub(crate) sure: Option<Sure>,
+    pub(crate) pad: Option<Pad>,
+    /// When the app went out of view.
+    left: Option<u64>,
+    /// Bytes the notes take up.
+    pub(crate) room: u64,
+    /// The tablet is in dark mode.
+    night: bool,
+    told: (bool, bool),
+    /// The colour being mixed.
+    pub(crate) hsv: [f32; 3],
+    dropper: bool,
     /// Drained by the shell after every frame.
     pub asks: Vec<Ask>,
     pub scene: Scene,
@@ -385,7 +498,8 @@ pub struct App {
     /// Where to paste, in page units.
     pub(crate) paste_at: [f32; 2],
     pub(crate) recording: Option<(Id, f64)>,
-    pub(crate) playing: Option<usize>,
+    /// Which recording is playing, and since when.
+    pub(crate) playing: Option<(usize, f64)>,
     pub(crate) minis: HashMap<(Id, usize), (u32, u32, Vec<Mark>)>,
     pub(crate) pressed: Option<(i32, Hit, f32, f32)>,
     held: Option<(i32, f32, f32, f64)>,
@@ -419,6 +533,22 @@ impl App {
             reading: false,
             panel: false,
             can: Can::default(),
+            topic: Topic::Ai,
+            topic_y: 0.0,
+            topic_tall: 0.0,
+            came: None,
+            flip: None,
+            side_y: 0.0,
+            side_tall: 0.0,
+            side_w: 0.0,
+            sure: None,
+            pad: None,
+            left: None,
+            room: 0,
+            night: false,
+            told: (false, false),
+            hsv: [0.6, 0.8, 1.0],
+            dropper: false,
             asks: Vec::new(),
             scene,
             drawer: w >= ROOMY,
@@ -484,6 +614,7 @@ impl App {
         }
         app.store = Some(dir.into());
         app.scene.assets = Some(dir.into());
+        app.sweep();
         app.save();
         app
     }
@@ -504,20 +635,21 @@ impl App {
     pub fn note(&self) -> Option<&Note> {
         match self.screen {
             Screen::Note(i) => Some(&self.notes[i]),
-            Screen::Library => None,
+            _ => None,
         }
     }
 
     pub(crate) fn note_mut(&mut self) -> Option<&mut Note> {
         match self.screen {
             Screen::Note(i) => Some(&mut self.notes[i]),
-            Screen::Library => None,
+            _ => None,
         }
     }
 
     pub fn open(&mut self, i: usize) {
         self.leave();
-        if self.screen == Screen::Library {
+        self.came = None;
+        if self.note().is_none() {
             self.fade_in();
         }
         self.screen = Screen::Note(i);
@@ -526,9 +658,31 @@ impl App {
         self.camera = self.rest();
     }
 
+    /// Out of the settings, back to wherever they were opened from.
+    fn leave_for_home(&mut self) {
+        match self.came.take() {
+            Some(i) if i < self.notes.len() => self.open(i),
+            _ => self.go_home(),
+        }
+    }
+
+    pub(crate) fn open_settings(&mut self, t: Topic) {
+        if self.screen != Screen::Settings {
+            let from = if let Screen::Note(i) = self.screen { Some(i) } else { None };
+            self.leave();
+            self.fade_in();
+            self.came = from;
+            self.screen = Screen::Settings;
+            self.camera = Camera { x: 0.0, y: 0.0, zoom: 1.0 };
+        }
+        (self.topic, self.topic_y) = (t, 0.0);
+        self.measure();
+    }
+
     pub fn go_home(&mut self) {
         self.leave();
         self.fade_in();
+        self.came = None;
         self.screen = Screen::Library;
         self.save();
     }
@@ -552,6 +706,9 @@ impl App {
         self.fling = None;
         self.travel = None;
         self.menu = None;
+        self.sure = None;
+        self.pad = None;
+        self.dropper = false;
         self.reading = false;
         self.panel = false;
         self.panel_y = 0.0;
@@ -605,7 +762,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn new_id(&mut self) -> Id {
+    pub(crate) fn new_id(&mut self) -> Id {
         self.shelf.next += 1;
         self.shelf_changed();
         self.shelf.next
@@ -623,6 +780,17 @@ impl App {
         }
         if self.toast.as_ref().is_some_and(|t| now >= t.1) {
             self.toast = None;
+        }
+        let want = (self.dark(), self.shelf.prefs.awake && self.note().is_some());
+        if want.0 != self.told.0 {
+            self.asks.push(Ask::Dark(want.0));
+        }
+        if want.1 != self.told.1 {
+            self.asks.push(Ask::Awake(want.1));
+        }
+        self.told = want;
+        if self.playing.is_some() {
+            self.ink_stale = true;
         }
         if self.chrome_at.is_some_and(|t| now >= t) {
             self.chrome_at = None;
@@ -649,6 +817,9 @@ impl App {
         }
         self.dirty = false;
         if self.menu != self.popped {
+            if self.popped == Some(Menu::Colors) {
+                self.keep_color();
+            }
             self.popped = self.menu;
             self.pop = Ease::at(0.0);
             self.pop.go(1.0, now, 0.14);
@@ -669,6 +840,7 @@ impl App {
             || self.enter.moving(t)
             || self.pop.moving(t)
             || self.rise.moving(t)
+            || self.flip.is_some_and(|f| f.1.moving(t))
             || self.focus_fade.moving(t)
             || self.hint_open.moving(t)
             || (self.hint.is_some() && self.hint_open.to == 0.0)
@@ -680,7 +852,7 @@ impl App {
             return Some(t);
         }
         let still = match &self.live {
-            Some((_, Live::Draw { still, held: false, .. })) => Some(still.2 + HOLD),
+            Some((_, Live::Draw { still, held: false, .. })) if self.shelf.prefs.tidy => Some(still.2 + HOLD),
             _ => None,
         };
         [
@@ -690,8 +862,9 @@ impl App {
             still.filter(|s| *s > t && s.is_finite()),
             self.toast.as_ref().map(|t| t.1),
             self.save_at,
-            // The clock on a recording ticks.
+            // The clock on a recording ticks, and ink comes back as one plays.
             self.recording.map(|(_, s)| s + (t - s).floor() + 1.0),
+            self.playing.map(|(_, s)| s + ((t - s) * 4.0).floor() / 4.0 + 0.25),
         ]
         .into_iter()
         .flatten()
@@ -706,27 +879,53 @@ impl App {
         self.scene.ui_pictures.clear();
         match self.screen {
             Screen::Library => self.draw_library(),
+            Screen::Settings => self.draw_settings(),
             Screen::Note(_) => self.draw_note(),
         }
         self.draw_menu();
         self.draw_dialog();
+        self.draw_sure();
+        self.draw_pad();
         self.draw_toast();
         self.draw_press();
         if self.enter.moving(self.now) {
             let c = alpha(BASE, 1.0 - self.enter.now(self.now));
             self.scene.ui.fill(rect(0.0, 0.0, self.w, self.h), c);
         }
+        if self.dark() {
+            let s = &mut self.scene;
+            s.ui.dim();
+            // On a note's page these are the page.
+            if !matches!(self.screen, Screen::Note(_)) {
+                s.under.dim();
+                s.mid.dim();
+            }
+        }
+    }
+
+    pub(crate) fn dark(&self) -> bool {
+        match self.shelf.prefs.theme {
+            Theme::Light => false,
+            Theme::Dark => true,
+            Theme::Tablet => self.night,
+        }
+    }
+
+    /// The tablet went into dark mode, or came out of it.
+    pub fn set_night(&mut self, on: bool) {
+        self.night = on;
+        self.dirty = true;
     }
 
     /// Shades whatever is under the finger.
     fn draw_press(&mut self) {
         let Some((_, h, x, y)) = self.pressed else { return };
         // Notes in the grid pop out instead.
-        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..)) || matches!(h, Hit::Card(_)) && self.shelf.view == View::Grid {
+        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..) | Hit::Hue | Hit::Shade) || matches!(h, Hit::Card(_)) && self.shelf.view == View::Grid {
             return;
         }
         if let Some((Area::Box(r), _)) = self.hits.iter().rev().find(|(a, _)| a.has(x, y)) {
-            let c = alpha(INK, 0.08);
+            let c = alpha(TEXT, 0.08);
             self.scene.ui.round(*r, (r.w.min(r.h) / 2.0).min(16.0), 0.0, c, c);
         }
     }
@@ -748,6 +947,9 @@ impl App {
             Phase::Down => self.down(p),
             Phase::Move => {
                 let far = |x: f32, y: f32, d: f32| (p.x - x).hypot(p.y - y) > d;
+                if let Some((_, h @ (Hit::Hue | Hit::Shade), ..)) = self.pressed.filter(|h| h.0 == p.id) {
+                    return self.mix_at(h, p.x, p.y);
+                }
                 if self.pressed.is_some_and(|(id, _, x, y)| id == p.id && far(x, y, 18.0)) {
                     self.pressed = None;
                     self.dirty = true;
@@ -766,6 +968,9 @@ impl App {
                 if let Some((_, h, ..)) = self.pressed.filter(|h| h.0 == p.id) {
                     self.pressed = None;
                     self.touches = Touches::default();
+                    if matches!(h, Hit::Hue | Hit::Shade) {
+                        return self.mixed();
+                    }
                     self.tap(h);
                 } else if self.live.as_ref().is_some_and(|l| l.0 == p.id) {
                     self.extend(p);
@@ -800,22 +1005,28 @@ impl App {
         if let Some(h) = hit {
             self.menu_at = [p.x, p.y];
             self.pressed = Some((p.id, h, p.x, p.y));
+            if matches!(h, Hit::Hue | Hit::Shade) {
+                return self.mix_at(h, p.x, p.y);
+            }
             if matches!(h, Hit::Card(_) | Hit::Section(Section::Folder(_)) | Hit::GoPage(_)) {
                 self.held = Some((p.id, p.x, p.y, self.now));
             }
             // Dragging a card or a page scrolls the list it's in.
-            if finger || self.screen == Screen::Library {
+            if finger || self.note().is_none() {
                 self.touch_down(p);
             }
             return;
         }
-        if self.menu.take().is_some() && self.screen == Screen::Library {
+        if self.menu.take().is_some() && self.note().is_none() {
             return;
         }
         let wrote = matches!(&self.typing, Some(t) if matches!(t.field, Field::Words(..)));
         self.stop_typing(true);
-        if self.screen == Screen::Library {
+        if self.note().is_none() {
             return self.touch_down(p);
+        }
+        if std::mem::take(&mut self.dropper) {
+            return self.drop_at(p);
         }
         // The tap that puts a text box down doesn't start another.
         if wrote && self.tool == Tool::Words {
@@ -848,7 +1059,9 @@ impl App {
 
     /// Long presses.
     fn hold(&mut self) {
-        self.hold_shape(HOLD);
+        if self.shelf.prefs.tidy {
+            self.hold_shape(HOLD);
+        }
         let Some((_, x, y, since)) = self.held else { return };
         if self.now < since + HOLD {
             return;
@@ -872,15 +1085,23 @@ impl App {
 
     pub fn tap(&mut self, h: Hit) {
         self.dirty = true;
+        if self.pad.is_some() {
+            return self.tap_pad(h);
+        }
+        if self.sure.take().is_some() && h == Hit::Dismiss {
+            return;
+        }
         let setting = matches!(
             h,
             Hit::Nib(_) | Hit::Size(_) | Hit::Color(_) | Hit::Marker(_) | Hit::MarkerSize(_) | Hit::Straight(_) | Hit::Rub(_) | Hit::RubSize(_) | Hit::LassoBox(_) | Hit::Words(_) | Hit::Bold | Hit::Shape(_) | Hit::Template(_) | Hit::Tint(_) | Hit::Clip(_) | Hit::DropClip(_) | Hit::Chrome | Hit::Finger
+                | Hit::RubMarker | Hit::Set(_) | Hit::Style(_) | Hit::Ink(_) | Hit::UsePen(_) | Hit::SavePen | Hit::FolderColor(..)
         );
         let menu = if setting { self.menu } else { self.menu.take() };
-        if !matches!(h, Hit::Chrome | Hit::Save | Hit::Dismiss | Hit::Words(_) | Hit::Bold | Hit::Color(_)) {
+        if !matches!(h, Hit::Chrome | Hit::Save | Hit::Dismiss | Hit::Words(_) | Hit::Bold | Hit::Color(_) | Hit::Style(_) | Hit::Ink(_)) {
             self.stop_typing(true);
         }
         self.tap_library(h);
+        self.tap_settings(h);
         self.tap_note(h, menu);
     }
 
@@ -893,10 +1114,16 @@ impl App {
                 }
                 (self.section, self.scroll_y, self.picked) = (s, 0.0, None);
             }
-            Hit::NewFolder => self.type_into(Field::NewFolder, String::new()),
+            Hit::NewFolder => self.type_into(Field::NewFolder(None), String::new()),
+            Hit::SubFolder(i) => self.type_into(Field::NewFolder(Some(self.shelf.folders[i].id)), String::new()),
+            Hit::FolderColor(i, c) => {
+                self.shelf.folders[i].color = BLOCKS[c as usize % BLOCKS.len()];
+                self.shelf_changed();
+            }
             Hit::RenameFolder(i) => self.type_into(Field::FolderName(i), self.shelf.folders[i].name.clone()),
             Hit::DropFolder(i) => {
                 let f = self.shelf.folders.remove(i);
+                self.shelf.folders.iter_mut().filter(|o| o.parent == Some(f.id)).for_each(|o| o.parent = f.parent);
                 for k in 0..self.notes.len() {
                     if self.notes[k].folder == Some(f.id) {
                         self.notes[k].folder = None;
@@ -916,10 +1143,6 @@ impl App {
                 }
                 self.shelf_changed();
             }
-            Hit::SortBy(name) => {
-                self.shelf.by_name = name;
-                self.shelf_changed();
-            }
             Hit::Card(i) => match &mut self.picked {
                 Some(p) => match p.iter().position(|&k| k == i) {
                     Some(at) => {
@@ -928,8 +1151,17 @@ impl App {
                     None => p.push(i),
                 },
                 None if self.section == Section::Trash => self.menu = Some(Menu::Note(i)),
-                None => self.open(i),
+                None => self.visit(i),
             },
+            Hit::SelectNone => self.picked = Some(Vec::new()),
+            Hit::PickAll => self.picked = Some(self.shown()),
+            Hit::Tags(i) => {
+                let t: Vec<String> = self.notes[i].tags.iter().map(|t| format!("#{t}")).collect();
+                self.type_into(Field::Tags(i), t.join(" "));
+            }
+            Hit::LockNote(i) => self.lock_note(i),
+            Hit::ImportPdf => self.ask_pdf(),
+            Hit::Sure(s) => self.sure = Some(s),
             Hit::New => self.new_note(),
             Hit::Select(i) => self.picked = Some(vec![i]),
             Hit::DoneSelecting => self.picked = None,
@@ -951,7 +1183,7 @@ impl App {
                 let gone: Vec<usize> = (0..self.notes.len()).rev().filter(|&i| self.notes[i].trashed.is_some()).collect();
                 gone.into_iter().for_each(|i| self.destroy(i));
             }
-            Hit::OpenNote(i) => self.open(i),
+            Hit::OpenNote(i) => self.visit(i),
             Hit::Rename(i) => self.type_into(Field::NoteName(i), self.notes[i].name.clone()),
             Hit::Star(i) => {
                 self.notes[i].starred ^= true;
@@ -960,7 +1192,8 @@ impl App {
             Hit::CopyNote(i) => {
                 let id = self.new_id();
                 let mut n = self.notes[i].tidy();
-                (n.id, n.edited, n.name) = (id, store::now(), format!("{} copy", n.name));
+                (n.id, n.edited, n.made, n.name) = (id, store::now(), store::now(), format!("{} copy", n.name));
+                n.items.iter_mut().for_each(|i| i.heard = None);
                 // Recordings stay with the original.
                 n.clips.clear();
                 n.done.clear();
@@ -981,7 +1214,7 @@ impl App {
             }
             Hit::Destroy(i) => self.destroy(i),
             Hit::MoveNote(i) => {
-                if self.screen == Screen::Library {
+                if self.note().is_none() {
                     self.picked = Some(vec![i]);
                 }
                 self.menu = Some(Menu::Move);
@@ -989,7 +1222,7 @@ impl App {
             Hit::MoveTo(f) => {
                 let moving = match self.screen {
                     Screen::Note(i) => vec![i],
-                    Screen::Library => self.picked.take().unwrap_or_default(),
+                    _ => self.picked.take().unwrap_or_default(),
                 };
                 for i in moving {
                     self.notes[i].folder = f;
@@ -1010,36 +1243,45 @@ impl App {
             Hit::Straight(on) => kit.straight = on,
             Hit::Rub(on) => kit.rub = on,
             Hit::RubSize(s) => kit.rub_size = s,
+            Hit::RubMarker => kit.rub_marker ^= true,
             Hit::LassoBox(on) => kit.lasso_box = on,
             Hit::Shape(s) => kit.shape = s,
             Hit::Finger => kit.finger ^= true,
-            Hit::Color(c) if menu == Some(Menu::Recolor) || self.selection.is_some() => self.recolor(PALETTE[c as usize]),
-            Hit::Color(c) => {
-                kit.color = PALETTE[c as usize];
-                // Picking a colour means wanting to write with it.
-                if matches!(self.tool, Tool::Eraser | Tool::Lasso | Tool::Question) {
+            Hit::Color(c) => self.use_color(PALETTE[c as usize]),
+            Hit::Ink(c) => self.use_color(c),
+            Hit::UsePen(k) => {
+                if let Some(p) = self.shelf.prefs.pens.get(k as usize) {
+                    (kit.nib, kit.color) = (p.nib, p.color);
+                    kit.sizes[p.nib as usize % 4] = p.size;
                     self.tool = Tool::Pen;
                 }
-                self.style_words();
             }
+            Hit::SavePen => self.save_pen(),
             Hit::Words(s) => {
                 kit.words = s;
                 self.style_words();
             }
             Hit::Bold => {
-                kit.bold ^= true;
+                kit.look.bold ^= true;
+                self.style_words();
+            }
+            Hit::Style(l) => {
+                kit.look = l;
                 self.style_words();
             }
             _ => {}
         }
         match h {
-            Hit::Nib(_) | Hit::Size(_) | Hit::Marker(_) | Hit::MarkerSize(_) | Hit::Straight(_) | Hit::Rub(_) | Hit::RubSize(_) | Hit::LassoBox(_) | Hit::Shape(_) | Hit::Finger | Hit::Color(_) | Hit::Words(_) | Hit::Bold => return self.shelf_changed(),
-            Hit::Home => return self.go_home(),
+            Hit::Nib(_) | Hit::Size(_) | Hit::Marker(_) | Hit::MarkerSize(_) | Hit::Straight(_) | Hit::Rub(_) | Hit::RubSize(_) | Hit::LassoBox(_) | Hit::Shape(_) | Hit::Finger | Hit::Color(_) | Hit::Words(_) | Hit::Bold | Hit::RubMarker | Hit::Style(_) | Hit::Ink(_) | Hit::UsePen(_) | Hit::SavePen => return self.shelf_changed(),
+            Hit::Home => return self.leave_for_home(),
             Hit::Save => return self.stop_typing(true),
             Hit::Dismiss if self.typing.is_some() => return self.stop_typing(false),
             Hit::Dismiss if menu.is_none() => return self.search.clear(),
             Hit::Menu(m) => {
                 self.menu = (menu != Some(m)).then_some(m);
+                if m == Menu::Colors {
+                    self.hsv = hsv(self.color_now());
+                }
                 return;
             }
             _ => {}
@@ -1120,6 +1362,14 @@ impl App {
                     v.push(None);
                 }
             }),
+            Hit::StarPage(p) => {
+                self.notes[i].pages[p].starred ^= true;
+                self.touch(i);
+            }
+            Hit::Dropper => {
+                self.dropper = true;
+                self.say("Tap a color on the page");
+            }
             Hit::Template(t) => {
                 self.notes[i].template = t;
                 self.touch(i);
@@ -1133,13 +1383,12 @@ impl App {
                 let id = self.new_id();
                 self.asks.push(Ask::Picture(id));
             }
-            Hit::Pdf => {
+            Hit::Camera => {
                 let id = self.new_id();
-                // Room for one picture per page.
-                self.shelf.next += 1000;
-                self.asks.push(Ask::Pdf(id));
+                self.asks.push(Ask::Camera(id));
             }
-            Hit::Export => self.export(i),
+            Hit::Pdf => self.ask_pdf(),
+            Hit::Export | Hit::Share | Hit::Print | Hit::SavePicture => self.export(i, h),
             Hit::Record => {
                 self.stop_playing();
                 let id = self.new_id();
@@ -1148,16 +1397,17 @@ impl App {
             }
             Hit::StopRecording => self.stop_recording(),
             Hit::Clip(k) => {
-                let same = self.playing == Some(k);
+                let same = self.playing.is_some_and(|p| p.0 == k);
                 self.stop_playing();
                 if !same {
-                    self.playing = Some(k);
+                    self.playing = Some((k, self.now));
                     self.asks.push(Ask::Play(self.notes[i].clips[k].id));
                 }
             }
             Hit::DropClip(k) => {
                 self.stop_playing();
                 let c = self.notes[i].clips.remove(k);
+                self.notes[i].items.iter_mut().filter(|i| i.heard.is_some_and(|h| h.0 == c.id)).for_each(|i| i.heard = None);
                 if let Some(dir) = &self.store {
                     let _ = std::fs::remove_file(dir.join(format!("clip-{}.m4a", c.id)));
                 }
@@ -1205,20 +1455,27 @@ impl App {
 
     pub fn new_note(&mut self) {
         let id = self.new_id();
+        let prefs = &self.shelf.prefs;
+        let (template, tint) = (prefs.template, prefs.tint);
+        let start = if prefs.dated { store::date(store::now()) } else { "Untitled".into() };
         let mut n = 1;
-        let mut name = "Untitled".to_string();
+        let mut name = start.clone();
         while self.notes.iter().any(|o| o.name == name && o.trashed.is_none()) {
             n += 1;
-            name = format!("Untitled {n}");
+            name = format!("{start} {n}");
         }
         let mut note = Note::blank(id, &name, BLOCKS[id as usize % BLOCKS.len()]);
         if let Section::Folder(f) = self.section {
             note.folder = Some(f);
         }
+        if let Section::Tag(t) = self.section {
+            note.tags = self.tags().get(t).cloned().into_iter().collect();
+        }
         if self.section == Section::Trash {
             self.section = Section::All;
         }
-        note.edited = store::now();
+        (note.template, note.tint) = (template, tint);
+        (note.edited, note.made) = (store::now(), store::now());
         self.notes.push(note);
         let i = self.notes.len() - 1;
         self.touch(i);
@@ -1240,24 +1497,199 @@ impl App {
 
     /// The notes on screen, in order.
     pub fn shown(&self) -> Vec<usize> {
+        let tags = self.tags();
         let mut v: Vec<usize> = (0..self.notes.len())
             .filter(|&i| {
                 let n = &self.notes[i];
                 let here = match self.section {
                     Section::All => n.trashed.is_none(),
                     Section::Starred => n.trashed.is_none() && n.starred,
-                    Section::Folder(f) => n.trashed.is_none() && n.folder == Some(f),
+                    Section::Folder(f) => n.trashed.is_none() && n.folder.is_some_and(|o| self.inside(o, f)),
+                    Section::Tag(t) => n.trashed.is_none() && tags.get(t).is_some_and(|t| n.tags.contains(t)),
                     Section::Trash => n.trashed.is_some(),
                 };
                 here && n.mentions(&self.search)
             })
             .collect();
-        if self.shelf.by_name {
-            v.sort_by_key(|&i| self.notes[i].name.to_lowercase());
-        } else {
-            v.sort_by_key(|&i| std::cmp::Reverse((self.notes[i].edited, self.notes[i].id)));
+        match self.shelf.sort {
+            Sort::Name => v.sort_by_key(|&i| self.notes[i].name.to_lowercase()),
+            Sort::Edited => v.sort_by_key(|&i| std::cmp::Reverse((self.notes[i].edited, self.notes[i].id))),
+            Sort::Made => v.sort_by_key(|&i| std::cmp::Reverse((self.notes[i].made, self.notes[i].id))),
+        }
+        if self.shelf.flipped {
+            v.reverse();
+        }
+        if self.shelf.prefs.stars_first {
+            v.sort_by_key(|&i| !self.notes[i].starred);
         }
         v
+    }
+
+    /// Every tag in use, in order.
+    pub fn tags(&self) -> Vec<String> {
+        let all = self.notes.iter().filter(|n| n.trashed.is_none()).flat_map(|n| n.tags.iter().cloned());
+        all.collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Whether folder `f` is `outer`, or somewhere inside it.
+    fn inside(&self, f: Id, outer: Id) -> bool {
+        let mut at = Some(f);
+        // However they're nested, this many steps is enough.
+        for _ in 0..=self.shelf.folders.len() {
+            match at {
+                Some(a) if a == outer => return true,
+                Some(a) => at = self.shelf.folders.iter().find(|o| o.id == a).and_then(|o| o.parent),
+                None => break,
+            }
+        }
+        false
+    }
+
+    /// Folders as the drawer lists them: how deep, and which.
+    pub(crate) fn tree(&self) -> Vec<(usize, usize)> {
+        let all = &self.shelf.folders;
+        let mut out = Vec::new();
+        let mut todo: Vec<(usize, usize)> = (0..all.len()).rev().filter(|&i| all[i].parent.is_none_or(|p| all.iter().all(|o| o.id != p))).map(|i| (0, i)).collect();
+        while let Some((deep, i)) = todo.pop() {
+            out.push((deep, i));
+            todo.extend((0..all.len()).rev().filter(|&k| all[k].parent == Some(all[i].id)).map(|k| (deep + 1, k)));
+        }
+        out
+    }
+
+    /// Opens a note, asking for the PIN if it's locked.
+    pub fn visit(&mut self, i: usize) {
+        if self.notes[i].locked {
+            self.ask_pin(Goal::Open(i));
+        } else {
+            self.open(i);
+        }
+    }
+
+    /// Clears out what has been in the trash too long.
+    fn sweep(&mut self) {
+        let keep = self.shelf.prefs.keep as u64 * 86400;
+        let old = |n: &Note| keep > 0 && n.trashed.is_some_and(|t| t + keep < store::now());
+        for i in (0..self.notes.len()).rev() {
+            if old(&self.notes[i]) {
+                self.destroy(i);
+            }
+        }
+    }
+
+    /// Saves before going out of view. Back in view, locked notes may shut.
+    pub fn hide(&mut self) {
+        self.save();
+        self.left = Some(store::now());
+    }
+
+    pub fn show(&mut self) {
+        let long = self.left.take().is_some_and(|t| store::now() > t + 60);
+        if !long {
+            return;
+        }
+        if self.came.is_some_and(|i| self.notes[i].locked) {
+            self.came = None;
+        }
+        if self.note().is_some_and(|n| n.locked) {
+            self.go_home();
+        }
+    }
+
+    // ---- colours and pens ----
+
+    /// The colour a colour menu starts from.
+    pub(crate) fn color_now(&self) -> Rgba {
+        let first = self.selection.as_ref().and_then(|s| s.ids.first()).and_then(|&i| self.note().map(|n| &n.items[i].body));
+        match first {
+            Some(Body::Ink { color, .. } | Body::Words { color, .. }) => *color,
+            _ => self.shelf.kit.color,
+        }
+    }
+
+    fn use_color(&mut self, c: Rgba) {
+        if self.selection.is_some() {
+            return self.recolor(c);
+        }
+        self.shelf.kit.color = c;
+        // Picking a colour means wanting to write with it.
+        if matches!(self.tool, Tool::Eraser | Tool::Lasso | Tool::Question) {
+            self.tool = Tool::Pen;
+        }
+        self.style_words();
+    }
+
+    /// Mixing: a touch on the hue bar or the shade box.
+    fn mix_at(&mut self, h: Hit, x: f32, y: f32) {
+        let Some(r) = self.hits.iter().rev().find_map(|(a, o)| match a {
+            Area::Box(r) if *o == h => Some(*r),
+            _ => None,
+        }) else { return };
+        let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
+        if h == Hit::Hue {
+            self.hsv[0] = u;
+        } else {
+            (self.hsv[1], self.hsv[2]) = (u, 1.0 - v);
+        }
+        self.dirty = true;
+        // What's selected changes once, when the finger lifts.
+        if self.selection.is_none() {
+            self.use_color(from_hsv(self.hsv));
+        }
+    }
+
+    fn mixed(&mut self) {
+        self.use_color(from_hsv(self.hsv));
+        self.shelf_changed();
+    }
+
+    /// Remembers a colour that isn't one of the usual ones.
+    fn keep_color(&mut self) {
+        let c = self.color_now();
+        let kept = &mut self.shelf.prefs.inks;
+        if !PALETTE.contains(&c) && kept.first() != Some(&c) {
+            kept.retain(|k| *k != c);
+            kept.insert(0, c);
+            kept.truncate(4);
+            self.shelf_changed();
+        }
+    }
+
+    /// Takes the colour of whatever is under the pen.
+    fn drop_at(&mut self, p: &Pointer) {
+        let [x, y] = self.camera.to_world(p.x, p.y);
+        let color = |i: &Item| match i.body {
+            Body::Ink { color, .. } | Body::Words { color, .. } => Some(color),
+            Body::Picture(_) => None,
+        };
+        match self.note().and_then(|n| n.live_items().filter(|i| i.touches(x, y, 8.0)).filter_map(color).last()) {
+            Some(c) => {
+                self.toast = None;
+                self.use_color(c);
+                self.keep_color();
+                self.shelf_changed();
+            }
+            None => self.say("No color there"),
+        }
+    }
+
+    /// The pen as it is now.
+    pub(crate) fn pen_now(&self) -> Saved {
+        let k = self.shelf.kit;
+        Saved { nib: k.nib, color: k.color, size: k.sizes[k.nib as usize % 4] }
+    }
+
+    /// Keeps this pen for later, or lets it go if it was kept.
+    fn save_pen(&mut self) {
+        let pen = self.pen_now();
+        let pens = &mut self.shelf.prefs.pens;
+        match pens.iter().position(|p| *p == pen) {
+            Some(at) => {
+                pens.remove(at);
+            }
+            None if pens.len() < MOST_PENS => pens.push(pen),
+            None => {}
+        }
     }
 
     // ---- typing ----
@@ -1275,6 +1707,9 @@ impl App {
 
     /// A key from any keyboard. Backspace is '\u{8}', Escape '\u{1b}'.
     pub fn key(&mut self, c: char) {
+        if self.pad.is_some() {
+            return self.pad_key(c);
+        }
         let Some(t) = &mut self.typing else { return };
         self.dirty = true;
         match c {
@@ -1321,10 +1756,24 @@ impl App {
                 self.shelf.folders[i].name = text;
                 self.shelf_changed();
             }
-            Field::NewFolder if keep && !text.is_empty() => {
+            Field::Tags(i) if keep => {
+                let mut tags: Vec<String> = Vec::new();
+                for t in text.split(|c: char| c.is_whitespace() || c == ',' || c == '#').filter(|t| !t.is_empty()) {
+                    if !tags.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+                        tags.push(t.into());
+                    }
+                }
+                // The drawer's list of tags is about to change under it.
+                if matches!(self.section, Section::Tag(_)) {
+                    self.section = Section::All;
+                }
+                self.notes[i].tags = tags;
+                self.touch(i);
+            }
+            Field::NewFolder(parent) if keep && !text.is_empty() => {
                 let id = self.new_id();
                 let color = BLOCKS[self.shelf.folders.len() % BLOCKS.len()];
-                self.shelf.folders.push(Folder { id, name: text, color });
+                self.shelf.folders.push(Folder { id, name: text, color, parent });
             }
             Field::Search if !keep => self.search.clear(),
             Field::Words(k, was) => self.finish_words(k, was, text.is_empty()),
@@ -1359,10 +1808,15 @@ impl App {
 
     /// A PDF's pages are now pictures `first..first + count`.
     pub fn pdf_ready(&mut self, first: Id, count: u64, name: &str) {
-        let Screen::Note(i) = self.screen else { return };
         if count == 0 {
             return self.say("That PDF won't open");
         }
+        if self.note().is_none() {
+            self.new_note();
+        }
+        let Screen::Note(i) = self.screen else { return };
+        // Still called what it was called when it was made.
+        let fresh = { let n = &self.notes[i].name; n.starts_with("Untitled") || n.starts_with(&store::date(self.notes[i].made)) };
         let n = &mut self.notes[i];
         let blank = n.live_items().next().is_none() && n.alive().next().is_none() && n.pages.iter().all(|p| p.back.is_none());
         let order: Vec<Option<usize>> = (0..n.pages.len()).map(Some).chain(vec![None; count as usize]).collect();
@@ -1371,19 +1825,62 @@ impl App {
         for k in 0..count {
             n.pages[from + k as usize].back = Some(first + k);
         }
-        if blank && n.name.starts_with("Untitled") && !name.is_empty() {
+        if blank && fresh && !name.is_empty() {
             n.name = name.into();
         }
         self.ink_changed();
         self.go_page(from);
     }
 
-    fn export(&mut self, i: usize) {
+    fn ask_pdf(&mut self) {
+        let id = self.new_id();
+        // Room for one picture per page.
+        self.shelf.next += 1000;
+        self.asks.push(Ask::Pdf(id));
+    }
+
+    /// A backup is now unpacked.
+    pub fn restored(&mut self) {
+        let Some(dir) = self.store.clone() else { return };
+        let from = dir.join("restore");
+        match store::restore(&dir, &from, &mut self.shelf, &self.notes) {
+            Ok(v) => {
+                let n = v.len();
+                self.notes.extend(v);
+                self.shelf_changed();
+                self.save();
+                self.say(&match n {
+                    0 => "You already have everything in that backup".into(),
+                    1 => "Brought back 1 note".into(),
+                    n => format!("Brought back {n} notes"),
+                });
+            }
+            Err(_) => self.say("That isn't a SmartNotes backup"),
+        }
+        let _ = std::fs::remove_dir_all(from);
+        self.measure();
+    }
+
+    /// Works out how much room the notes take up.
+    pub(crate) fn measure(&mut self) {
+        self.room = self.store.as_deref().map_or(0, store::room);
+    }
+
+    fn export(&mut self, i: usize, how: Hit) {
         let Some(dir) = self.store.clone() else { return };
         self.save();
         let path = dir.join("export.pdf");
-        match crate::export::pdf(&self.notes[i], &self.scene.text, &dir).and_then(|b| std::fs::write(&path, b)) {
-            Ok(()) => self.asks.push(Ask::Export(path, self.notes[i].name.clone())),
+        match crate::export::pdf(&self.notes[i], &self.scene.text, self.shelf.prefs.sums, &dir).and_then(|b| std::fs::write(&path, b)) {
+            Ok(()) => {
+                let name = self.notes[i].name.clone();
+                let page = page_at(self.camera.to_world(0.0, self.h / 2.0)[1]).min(self.notes[i].pages.len() - 1);
+                self.asks.push(match how {
+                    Hit::Share => Ask::Share(path, name),
+                    Hit::Print => Ask::Print(path, name),
+                    Hit::SavePicture => Ask::Shot(path, name, page),
+                    _ => Ask::Export(path, name),
+                });
+            }
             Err(_) => self.say("Couldn't make the PDF"),
         }
     }
@@ -1406,12 +1903,14 @@ impl App {
     fn stop_playing(&mut self) {
         if self.playing.take().is_some() {
             self.asks.push(Ask::StopPlaying);
+            self.ink_stale = true;
         }
     }
 
     /// The recording reached its end.
     pub fn played(&mut self) {
         self.playing = None;
+        self.ink_stale = true;
         self.dirty = true;
     }
 
@@ -1439,15 +1938,16 @@ impl App {
     /// The system back button. False means the app should close.
     pub fn back(&mut self) -> bool {
         self.dirty = true;
-        if self.typing.is_some() {
+        if self.pad.take().is_some() || self.sure.take().is_some() {
+        } else if self.typing.is_some() {
             self.stop_typing(false);
         } else if self.menu.take().is_some() || self.selection.take().is_some() || self.picked.take().is_some() {
         } else if self.reading || self.panel {
             (self.reading, self.panel) = (false, false);
         } else if self.focus.is_some() {
             self.look_at(None);
-        } else if self.note().is_some() {
-            self.go_home();
+        } else if self.screen != Screen::Library {
+            self.leave_for_home();
         } else if self.drawer && self.drawer_over() {
             self.slide_drawer(false);
         } else if self.section != Section::All {
@@ -1502,7 +2002,11 @@ impl App {
 
     fn slide(&mut self, dx: f32, dy: f32) {
         self.dirty = true;
-        if self.screen == Screen::Library {
+        if self.screen == Screen::Settings {
+            self.topic_y = (self.topic_y - dy).clamp(0.0, (self.topic_tall - self.h).max(0.0));
+        } else if self.screen == Screen::Library && self.touches.down.first().is_some_and(|t| t.1 < self.side_w) {
+            self.side_y = (self.side_y - dy).clamp(0.0, self.side_tall.max(0.0));
+        } else if self.screen == Screen::Library {
             self.scroll_y = (self.scroll_y - dy).clamp(0.0, (self.tall - self.h).max(0.0));
         } else if self.panel && self.touches.down.first().is_some_and(|t| t.1 > self.w - PANEL) {
             self.panel_y = (self.panel_y - dy).clamp(0.0, (self.panel_tall - self.h).max(0.0));
@@ -1514,7 +2018,7 @@ impl App {
     }
 
     pub fn zoom(&mut self, x: f32, y: f32, by: f32) {
-        if self.note().is_none() {
+        if self.note().is_none() || self.shelf.prefs.still {
             return;
         }
         self.stop_moving();
@@ -1597,6 +2101,9 @@ impl App {
                     return;
                 }
                 let [x, y] = self.camera.to_world(p.x, p.y);
+                if self.typing.is_none() && self.tick_at(x, y) {
+                    return;
+                }
                 match self.tool {
                     Tool::Words => self.words_at(x, y),
                     Tool::Lasso => self.lasso(&[[x, y]]),

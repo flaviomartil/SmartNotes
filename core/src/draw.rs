@@ -1,5 +1,5 @@
 //! What the GPU draws: one flat list of shapes, plus the glyph atlas.
-use crate::theme::{alpha, Rgba, INK, LIME};
+use crate::theme::{alpha, dim, Rgba, CARD, INK, LIME, TEXT};
 use crate::model::Id;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,12 @@ impl Layer {
         self.scale = scale;
         self.snap = snap;
     }
+    /// Swaps the app's own colours for their dark ones.
+    pub fn dim(&mut self) {
+        for s in &mut self.shapes {
+            (s.fill, s.edge) = (dim(s.fill), dim(s.edge));
+        }
+    }
     fn px(&self, v: f32) -> f32 {
         if self.snap { (v * self.scale).round() / self.scale } else { v }
     }
@@ -105,7 +111,11 @@ impl Layer {
     /// A raised surface.
     pub fn raised(&mut self, r: Rect, radius: f32, c: Rgba) {
         self.shadow(rect(r.x, r.y + 6.0, r.w, r.h), radius, 20.0, alpha(INK, 0.16));
-        self.round(r, radius, EDGE, c, INK);
+        self.round(r, radius, EDGE, c, TEXT);
+    }
+    /// A white card.
+    pub fn card(&mut self, r: Rect, radius: f32) {
+        self.round(r, radius, EDGE, CARD, TEXT);
     }
     /// Marks something as chosen.
     pub fn chosen(&mut self, r: Rect, radius: f32) {

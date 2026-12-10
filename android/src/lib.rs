@@ -42,6 +42,10 @@ enum Msg {
     Save(SyncSender<()>),
     Key(char),
     Done { what: c_int, id: u64, count: u64 },
+    /// The tablet went into dark mode, or out of it.
+    Night(bool),
+    /// Back in view.
+    Show,
 }
 
 // Both directions. Pad.java has the same numbers.
@@ -53,6 +57,15 @@ const RECORD: i64 = 5;
 const STOP_RECORDING: i64 = 6;
 const PLAY: i64 = 7;
 const STOP_PLAYING: i64 = 8;
+const SHARE: i64 = 9;
+const PRINT: i64 = 10;
+const SHOT: i64 = 11;
+const CAMERA: i64 = 12;
+const BACKUP: i64 = 13;
+const RESTORE: i64 = 14;
+const OWNER: i64 = 15;
+const AWAKE: i64 = 16;
+const DARK: i64 = 17;
 
 /// What Java should do next: a number above, and an id in the bits over it.
 static ASKS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
@@ -61,6 +74,11 @@ static ASKED: Condvar = Condvar::new();
 /// The notes folder, set by Main.java.
 fn dir() -> PathBuf {
     std::env::var_os("SMARTNOTES_DIR").unwrap_or_default().into()
+}
+
+fn named(name: &str, what: i64) -> i64 {
+    let _ = std::fs::write(dir().join("name.txt"), name);
+    what
 }
 
 fn pass_on(asks: Vec<Ask>) {
@@ -76,10 +94,17 @@ fn pass_on(asks: Vec<Ask>) {
             Ask::Keyboard(on) => (KEYBOARD, on as u64),
             Ask::Picture(id) => (PICTURE, id),
             Ask::Pdf(id) => (PDF, id),
-            Ask::Export(_, name) => {
-                let _ = std::fs::write(dir().join("name.txt"), name);
-                (EXPORT, 0)
-            }
+            // The PDF is always export.pdf in the notes folder, so only its name goes over.
+            Ask::Export(_, name) => (named(&name, EXPORT), 0),
+            Ask::Share(_, name) => (named(&name, SHARE), 0),
+            Ask::Print(_, name) => (named(&name, PRINT), 0),
+            Ask::Shot(_, name, page) => (named(&name, SHOT), page as u64),
+            Ask::Camera(id) => (CAMERA, id),
+            Ask::Backup => (BACKUP, 0),
+            Ask::Restore => (RESTORE, 0),
+            Ask::Owner => (OWNER, 0),
+            Ask::Awake(on) => (AWAKE, on as u64),
+            Ask::Dark(on) => (DARK, on as u64),
             Ask::Record(id) => (RECORD, id),
             Ask::StopRecording => (STOP_RECORDING, 0),
             Ask::Play(id) => (PLAY, id),
@@ -118,6 +143,7 @@ fn run(rx: Receiver<Msg>) {
     // Drop order matters: the screen must go before the window it draws to.
     let mut out: Option<(Screen, Window)> = None;
     let mut due: Option<f64> = None;
+    let mut night = false;
     loop {
         let mut next = match due.filter(|_| out.is_some()) {
             None => match rx.recv() {
@@ -136,7 +162,19 @@ fn run(rx: Receiver<Msg>) {
                         Some(a) => a.resize(dw, dh, density),
                         None => {
                             let mut a = App::load(dw, dh, density, &dir());
-                            a.can = Can { pictures: true, pdfs: true, audio: true, export: true };
+                            let yes = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+                            a.can = Can {
+                                pictures: true,
+                                pdfs: true,
+                                audio: true,
+                                export: true,
+                                camera: yes("SMARTNOTES_CAMERA"),
+                                dark: true,
+                                awake: true,
+                                backup: true,
+                                owner: yes("SMARTNOTES_SECURE"),
+                            };
+                            a.set_night(night);
                             app = Some(a);
                         }
                     }
@@ -163,7 +201,7 @@ fn run(rx: Receiver<Msg>) {
                 }
                 Msg::Save(done) => {
                     if let Some(a) = &mut app {
-                        a.save();
+                        a.hide();
                     }
                     let _ = done.send(());
                 }
@@ -176,7 +214,9 @@ fn run(rx: Receiver<Msg>) {
                     let Some(a) = &mut app else { break };
                     match what as i64 {
                         KEYBOARD => a.keyboard_gone(),
-                        PICTURE => a.picture_ready(id),
+                        PICTURE | CAMERA => a.picture_ready(id),
+                        RESTORE => a.restored(),
+                        OWNER => a.owner_here(),
                         PDF => {
                             let name = std::fs::read_to_string(dir().join("name.txt")).unwrap_or_default();
                             a.pdf_ready(id, count, &name);
@@ -184,6 +224,17 @@ fn run(rx: Receiver<Msg>) {
                         RECORD => a.recording_failed(),
                         PLAY => a.played(),
                         _ => {}
+                    }
+                }
+                Msg::Night(on) => {
+                    night = on;
+                    if let Some(a) = &mut app {
+                        a.set_night(on);
+                    }
+                }
+                Msg::Show => {
+                    if let Some(a) = &mut app {
+                        a.show();
                     }
                 }
                 Msg::Hover => {
@@ -247,7 +298,7 @@ pub extern "system" fn Java_com_tverma101_smartnotes_Pad_touch(
     pressure: f32,
     age: f32,
 ) {
-    let kind = [Kind::Finger, Kind::Pen, Kind::Eraser, Kind::Mouse][kind.clamp(0, 3) as usize];
+    let kind = [Kind::Finger, Kind::Pen, Kind::Eraser, Kind::Mouse, Kind::Button][kind.clamp(0, 4) as usize];
     let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Cancel][phase.clamp(0, 3) as usize];
     send(Msg::Touch { p: Pointer { id, kind, phase, x, y, pressure, time: 0.0 }, age });
 }
@@ -264,7 +315,17 @@ pub extern "system" fn Java_com_tverma101_smartnotes_Pad_back(_: *mut c_void, _:
     rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false) as u8
 }
 
-/// Waits until everything is on disk.
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_night(_: *mut c_void, _: *mut c_void, on: u8) {
+    send(Msg::Night(on != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_show(_: *mut c_void, _: *mut c_void) {
+    send(Msg::Show);
+}
+
+/// Going out of view: waits until everything is on disk.
 #[no_mangle]
 pub extern "system" fn Java_com_tverma101_smartnotes_Pad_save(_: *mut c_void, _: *mut c_void) {
     let (tx, rx) = sync_channel(1);

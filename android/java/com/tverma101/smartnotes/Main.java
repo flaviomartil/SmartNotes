@@ -1,27 +1,49 @@
 package com.tverma101.smartnotes;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Insets;
+import android.hardware.biometrics.BiometricManager.Authenticators;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.provider.MediaStore;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager.LayoutParams;
 import android.widget.FrameLayout;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.time.LocalDate;
 import java.util.TimeZone;
 
 public final class Main extends Activity {
     /** The window on screen. Replies from Rust outlive any one of them. */
     private static volatile Main top;
     private static boolean listening;
-    /** BASE in theme.rs. */
-    private static final int BASE = 0xfff4f6f3;
+    /** BASE in theme.rs, light and dimmed. */
+    private static final int BASE = 0xfff4f6f3, DARK_BASE = 0xff141815;
 
     private Pad pad;
+    private FrameLayout frame;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -34,13 +56,17 @@ public final class Main extends Activity {
             Os.setenv("SMARTNOTES_DIR", getFilesDir().getPath(), true);
             int minutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000;
             Os.setenv("SMARTNOTES_TZ", Integer.toString(minutes), true);
+            boolean camera = getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+                    && new Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(getPackageManager()) != null;
+            Os.setenv("SMARTNOTES_CAMERA", camera ? "1" : "0", true);
+            boolean secure = getSystemService(KeyguardManager.class).isDeviceSecure();
+            Os.setenv("SMARTNOTES_SECURE", secure ? "1" : "0", true);
         } catch (ErrnoException e) {
             throw new IllegalStateException(e);
         }
         top = this;
         pad = new Pad(this);
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(BASE);
+        frame = new FrameLayout(this);
         frame.addView(pad);
         // The clock stays in view; the page runs under the gesture bar.
         frame.setOnApplyWindowInsetsListener((v, in) -> {
@@ -53,8 +79,8 @@ public final class Main extends Activity {
         getWindow().setStatusBarColor(0);
         getWindow().setNavigationBarColor(0);
         getWindow().setNavigationBarContrastEnforced(false);
-        int dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        getWindow().getInsetsController().setSystemBarsAppearance(dark, dark);
+        bars(false);
+        Pad.night(night(getResources().getConfiguration()));
         pad.requestFocus();
         if (!listening) {
             listening = true;
@@ -103,7 +129,143 @@ public final class Main extends Activity {
             case Pad.STOP_PLAYING:
                 Sound.stopPlaying();
                 break;
+            case Pad.SHARE:
+                share();
+                break;
+            case Pad.PRINT:
+                print();
+                break;
+            case Pad.SHOT:
+                new Thread(() -> Files.shot(this, (int) id), "files").start();
+                break;
+            case Pad.CAMERA:
+                camera(id);
+                break;
+            case Pad.BACKUP:
+                pick(what, 0, new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                        .putExtra(Intent.EXTRA_TITLE, "SmartNotes backup " + LocalDate.now() + ".zip"));
+                break;
+            case Pad.RESTORE:
+                pick(what, 0, new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip"));
+                break;
+            case Pad.OWNER:
+                owner();
+                break;
+            case Pad.AWAKE:
+                if (id != 0) getWindow().addFlags(LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(LayoutParams.FLAG_KEEP_SCREEN_ON);
+                break;
+            case Pad.DARK:
+                bars(id != 0);
+                break;
         }
+    }
+
+    // ---- the tablet's own things ----
+
+    private static boolean night(Configuration c) {
+        return (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        Pad.night(night(c));
+    }
+
+    /** Light icons on the clock and gesture bars over a dark app, dark ones over a light one. */
+    private void bars(boolean on) {
+        frame.setBackgroundColor(on ? DARK_BASE : BASE);
+        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        getWindow().getInsetsController().setSystemBarsAppearance(on ? 0 : light, light);
+    }
+
+    private void share() {
+        new Thread(() -> {
+            String name = Files.lend(this);
+            runOnUiThread(() -> {
+                if (name == null) {
+                    toast("Couldn't share the PDF");
+                    return;
+                }
+                Uri u = Out.uri(name);
+                Intent send = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, u)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                send.setClipData(ClipData.newRawUri(name, u));
+                startActivity(Intent.createChooser(send, null));
+            });
+        }, "files").start();
+    }
+
+    private void print() {
+        String name = Files.name(this);
+        File pdf = new File(Out.dir(this), "print.pdf");
+        try {
+            java.nio.file.Files.copy(Files.pdf(this).toPath(), pdf.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            toast("Couldn't print");
+            return;
+        }
+        getSystemService(PrintManager.class).print(name, new PrintDocumentAdapter() {
+            @Override
+            public void onLayout(PrintAttributes old, PrintAttributes now, CancellationSignal stop, LayoutResultCallback done, Bundle extras) {
+                if (stop.isCanceled()) {
+                    done.onLayoutCancelled();
+                    return;
+                }
+                done.onLayoutFinished(new PrintDocumentInfo.Builder(name + ".pdf")
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), !now.equals(old));
+            }
+
+            @Override
+            public void onWrite(PageRange[] pages, ParcelFileDescriptor to, CancellationSignal stop, WriteResultCallback done) {
+                try (InputStream in = java.nio.file.Files.newInputStream(pdf.toPath());
+                        OutputStream out = new FileOutputStream(to.getFileDescriptor())) {
+                    Files.copy(in, out);
+                    done.onWriteFinished(new PageRange[] {PageRange.ALL_PAGES});
+                } catch (IOException e) {
+                    done.onWriteFailed(e.getMessage());
+                }
+            }
+        }, null);
+    }
+
+    private void camera(long id) {
+        File f = new File(Out.dir(this), "camera.jpg");
+        f.delete();
+        Uri u = Out.uri(f.getName());
+        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, u)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.setClipData(ClipData.newRawUri("", u));
+        picking = id;
+        try {
+            startActivityForResult(i, Pad.CAMERA);
+        } catch (ActivityNotFoundException e) {
+            toast("There's no camera app");
+        }
+    }
+
+    /** Checks it's really them with the tablet's own lock, for a forgotten PIN. */
+    private void owner() {
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            toast("Set a screen lock on your tablet first");
+            return;
+        }
+        new BiometricPrompt.Builder(this)
+                .setTitle("Forgot your PIN?")
+                .setSubtitle("Unlock with your tablet's own lock to choose a new one")
+                .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK | Authenticators.DEVICE_CREDENTIAL)
+                .build()
+                .authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                        Pad.done(Pad.OWNER, 0, 0);
+                    }
+                });
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
     // ---- choosing files ----
@@ -129,13 +291,20 @@ public final class Main extends Activity {
 
     @Override
     protected void onActivityResult(int what, int result, Intent data) {
+        long id = picking;
+        if (what == Pad.CAMERA) {
+            // The photo is where we said to put it, so there's no Uri back.
+            if (result == RESULT_OK) new Thread(() -> Files.photo(this, id), "files").start();
+            return;
+        }
         Uri from = data == null ? null : data.getData();
         if (result != RESULT_OK || from == null) return;
-        long id = picking;
         new Thread(() -> {
             if (what == Pad.PICTURE) Files.picture(this, from, id);
             if (what == Pad.PDF) Files.pdf(this, from, id);
             if (what == Pad.EXPORT) Files.export(this, from);
+            if (what == Pad.BACKUP) Files.backup(this, from);
+            if (what == Pad.RESTORE) Files.restore(this, from);
         }, "files").start();
     }
 
@@ -145,6 +314,12 @@ public final class Main extends Activity {
     protected void onPause() {
         Pad.save();
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Pad.show();
     }
 
     @Override

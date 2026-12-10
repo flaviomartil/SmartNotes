@@ -1,4 +1,5 @@
 //! SmartNotes: the whole app. Platform shells only feed it input and a surface.
+mod ai;
 pub mod app;
 mod chrome;
 pub mod demo;
@@ -8,9 +9,13 @@ pub mod gpu;
 pub mod hand;
 mod icons;
 mod library;
+mod lock;
+mod menus;
 pub mod model;
 mod paper;
+pub mod settings;
 pub mod shapes;
 pub mod store;
 pub mod theme;
 mod tools;
+pub mod words;

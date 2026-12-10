@@ -143,11 +143,11 @@ fn tools_leave_while_writing_and_come_back() {
     d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
     d.wait(0.4);
     // The bar is gone, so nothing under the pen can be pressed by accident.
-    d.send(1, Kind::Pen, Phase::Move, 377.0, 32.0);
-    d.send(1, Kind::Pen, Phase::Up, 377.0, 32.0);
+    d.send(1, Kind::Pen, Phase::Move, 327.0, 32.0);
+    d.send(1, Kind::Pen, Phase::Up, 327.0, 32.0);
     assert_eq!(d.ink(), 1);
     d.wait(2.0);
-    d.tap(377.0, 32.0);
+    d.tap(327.0, 32.0);
     assert_eq!(d.app.tool, Tool::Eraser);
 }
 
@@ -593,7 +593,7 @@ fn a_colour_in_the_bar_goes_back_to_the_pen() {
     d.app.tap(Hit::Tool(Tool::Eraser));
     d.wait(0.1);
     // The second of the colours, blue.
-    d.tap(653.0, 32.0);
+    d.tap(603.0, 32.0);
     assert_eq!(d.app.tool, Tool::Pen);
     d.drag(Kind::Pen, [300.0, 300.0], [500.0, 400.0]);
     let n = d.app.note().unwrap();
@@ -630,4 +630,121 @@ fn a_menu_opens_then_the_app_rests() {
     assert!(d.app.wake().is_some_and(|w| w <= d.t + 0.03));
     d.wait(2.0);
     assert_eq!(d.app.wake(), None);
+}
+
+// ---- settings ----
+
+#[test]
+fn settings_change_how_writing_works_and_stay_set() {
+    use smartnotes::settings::{Button, Set};
+    let dir = folder("settings");
+    let start = || App::load(1200.0, 750.0, 2.0, &dir);
+    let mut d = Desk::of(start(), |a| a.new_note());
+    // With hiding off, the bar stays put under the pen.
+    d.app.tap(Hit::Set(Set::Hide));
+    d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
+    d.wait(0.4);
+    d.send(1, Kind::Pen, Phase::Up, 500.0, 300.0);
+    d.tap(327.0, 32.0);
+    assert_eq!(d.app.tool, Tool::Eraser);
+    // The pen's button erases at first, then selects once asked to.
+    d.app.tap(Hit::Tool(Tool::Pen));
+    d.drag(Kind::Pen, [400.0, 400.0], [500.0, 400.0]);
+    d.wait(1.0);
+    assert_eq!(d.ink(), 2);
+    d.drag(Kind::Button, [450.0, 380.0], [450.0, 420.0]);
+    assert_eq!(d.ink(), 1);
+    d.app.tap(Hit::Set(Set::Button(Button::Select)));
+    d.path(Kind::Button, &[[300.0, 200.0], [600.0, 200.0], [600.0, 350.0], [300.0, 350.0], [300.0, 210.0]]);
+    assert_eq!(d.ink(), 1);
+    assert_eq!(d.app.tool, Tool::Pen);
+    d.wait(2.0);
+    drop(d);
+    let app = start();
+    assert!(!app.shelf.prefs.hide);
+    assert_eq!(app.shelf.prefs.button, Button::Select);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_locked_note_needs_its_pin() {
+    let mut d = Desk::new();
+    d.app.tap(Hit::Tool(Tool::Words));
+    d.wait(1.5);
+    d.tap(400.0, 500.0);
+    d.write("zebra");
+    d.app.go_home();
+    d.wait(1.0);
+    let i = d.app.notes.iter().position(|n| n.mentions("zebra")).unwrap();
+    // The first lock asks for a new PIN, twice.
+    d.app.tap(Hit::LockNote(i));
+    d.write("12341234");
+    assert!(d.app.notes[i].locked);
+    // Search can't see into it.
+    assert!(!d.app.notes[i].mentions("zebra"));
+    d.app.visit(i);
+    d.write("0000");
+    assert_eq!(d.app.screen, Screen::Library);
+    d.write("1234");
+    assert_eq!(d.app.screen, Screen::Note(i));
+}
+
+#[test]
+fn a_forgotten_pin_can_go_with_the_tablets_own_lock() {
+    let mut d = Desk::with(|a| a.can.owner = true);
+    d.app.tap(Hit::LockNote(1));
+    d.write("43214321");
+    d.app.tap(Hit::DropPin);
+    d.app.tap(Hit::Forgot);
+    assert!(d.app.asks.contains(&Ask::Owner));
+    d.app.owner_here();
+    assert!(d.app.shelf.prefs.pin.is_none());
+    assert!(!d.app.notes[1].locked);
+}
+
+#[test]
+fn a_backup_brings_back_only_what_is_missing() {
+    let (from, to) = (folder("backup-from"), folder("backup-to"));
+    let mut d = Desk::of(App::load(1200.0, 750.0, 2.0, &from), |a| a.new_note());
+    d.drag(Kind::Pen, [400.0, 300.0], [500.0, 300.0]);
+    d.app.save();
+    let mut app = App::load(1200.0, 750.0, 2.0, &to);
+    let had = app.notes.len();
+    for again in [false, true] {
+        std::fs::create_dir_all(to.join("restore")).unwrap();
+        for e in std::fs::read_dir(&from).unwrap().flatten() {
+            std::fs::copy(e.path(), to.join("restore").join(e.file_name())).unwrap();
+        }
+        app.restored();
+        // The sample notes are already here, so only the new one comes back, once.
+        assert_eq!(app.notes.len(), had + 1, "restored again: {again}");
+    }
+    assert!(!to.join("restore").exists());
+    drop(app);
+    assert_eq!(App::load(1200.0, 750.0, 2.0, &to).notes.len(), had + 1);
+    std::fs::remove_dir_all(from).unwrap();
+    std::fs::remove_dir_all(to).unwrap();
+}
+
+#[test]
+fn notes_from_the_last_version_still_open() {
+    let dir = folder("old");
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/old")).unwrap().flatten() {
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    let mut app = App::load(1200.0, 750.0, 2.0, &dir);
+    let n = app.notes.iter().find(|n| n.name == "Old note").expect("the old note");
+    assert!(n.live_items().any(|i| matches!(&i.body, Body::Words { text, .. } if text == "hello")));
+    assert!(n.live_items().any(|i| matches!(i.body, Body::Ink { .. })));
+    let names: Vec<_> = app.shelf.folders.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Math", "Physics", "Personal"]);
+    // Saved again in the new way, and read back the same.
+    app.tap(Hit::Set(smartnotes::settings::Set::Party));
+    app.save();
+    assert!(dir.join("library.json").exists());
+    let again = App::load(1200.0, 750.0, 2.0, &dir);
+    assert_eq!(again.shelf.folders.len(), 3);
+    assert!(again.notes.iter().any(|n| n.name == "Old note"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

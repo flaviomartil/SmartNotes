@@ -1,5 +1,7 @@
 package com.tverma101.smartnotes;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -8,7 +10,9 @@ import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -16,6 +20,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.StandardCopyOption;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /** Pictures and PDFs, in and out of the notes folder. Not for the main thread. */
 final class Files {
@@ -25,9 +33,23 @@ final class Files {
     /** Ids Rust sets aside for one PDF. */
     private static final int MOST_PAGES = 1000;
 
+    /** What a backup holds: the library, the notes, their pictures and their recordings. */
+    private static final Pattern KEPT = Pattern.compile("library\\.json|note-\\d+\\.bin|asset-\\d+\\.png|clip-\\d+\\.m4a");
+
     static void picture(Context c, Uri from, long id) {
+        picture(c, ImageDecoder.createSource(c.getContentResolver(), from), id);
+    }
+
+    /** A photo the camera left in the out folder. */
+    static void photo(Context c, long id) {
+        File f = new File(Out.dir(c), "camera.jpg");
+        picture(c, ImageDecoder.createSource(f), id);
+        f.delete();
+    }
+
+    private static void picture(Context c, ImageDecoder.Source from, long id) {
         try {
-            Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.getContentResolver(), from), (d, info, s) -> {
+            Bitmap b = ImageDecoder.decodeBitmap(from, (d, info, s) -> {
                 d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 int w = info.getSize().getWidth(), h = info.getSize().getHeight();
                 float k = Math.min(1f, LARGEST_PICTURE / (float) Math.max(w, h));
@@ -67,14 +89,107 @@ final class Files {
     }
 
     static void export(Context c, Uri to) {
-        try (InputStream in = java.nio.file.Files.newInputStream(new File(c.getFilesDir(), "export.pdf").toPath());
+        try (InputStream in = java.nio.file.Files.newInputStream(pdf(c).toPath());
                 OutputStream out = c.getContentResolver().openOutputStream(to, "wt")) {
-            byte[] some = new byte[1 << 16];
-            for (int n; (n = in.read(some)) > 0; ) out.write(some, 0, n);
+            copy(in, out);
             c.getMainExecutor().execute(() -> toast(c, "Saved"));
         } catch (IOException | RuntimeException e) {
             c.getMainExecutor().execute(() -> toast(c, "Couldn't save the PDF"));
         }
+    }
+
+    /** The PDF Rust just made. */
+    static File pdf(Context c) {
+        return new File(c.getFilesDir(), "export.pdf");
+    }
+
+    /** Copies the PDF where another app may read it, under the note's name. Null if it can't. */
+    static String lend(Context c) {
+        String name = name(c);
+        if (name.isEmpty()) name = "Note";
+        name += ".pdf";
+        File[] old = Out.dir(c).listFiles((d, n) -> n.endsWith(".pdf"));
+        if (old != null) for (File f : old) f.delete();
+        try {
+            java.nio.file.Files.copy(pdf(c).toPath(), new File(Out.dir(c), name).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return name;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Puts one page of the PDF in the tablet's pictures. */
+    static void shot(Context c, int page) {
+        String name = name(c);
+        ContentResolver r = c.getContentResolver();
+        Uri at = null;
+        try (ParcelFileDescriptor f = ParcelFileDescriptor.open(pdf(c), ParcelFileDescriptor.MODE_READ_ONLY);
+                PdfRenderer pdf = new PdfRenderer(f)) {
+            Bitmap b;
+            try (PdfRenderer.Page p = pdf.openPage(Math.max(0, Math.min(page, pdf.getPageCount() - 1)))) {
+                float k = PAGE_W / (float) p.getWidth();
+                b = Bitmap.createBitmap(PAGE_W, Math.round(p.getHeight() * k), Bitmap.Config.ARGB_8888);
+                b.eraseColor(Color.WHITE);
+                Matrix m = new Matrix();
+                m.setScale(k, k);
+                p.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            }
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, (name.isEmpty() ? "Note" : name) + ", page " + (page + 1) + ".png");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SmartNotes");
+            v.put(MediaStore.Images.Media.IS_PENDING, 1);
+            at = r.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+            if (at == null) throw new IOException("no room");
+            try (OutputStream out = r.openOutputStream(at)) {
+                if (out == null || !b.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IOException("not saved");
+            }
+            v.clear();
+            v.put(MediaStore.Images.Media.IS_PENDING, 0);
+            r.update(at, v, null, null);
+            c.getMainExecutor().execute(() -> toast(c, "Saved to Pictures"));
+        } catch (IOException | RuntimeException e) {
+            if (at != null) r.delete(at, null, null);
+            c.getMainExecutor().execute(() -> toast(c, "Couldn't save the picture"));
+        }
+    }
+
+    /** Every note in one zip file. */
+    static void backup(Context c, Uri to) {
+        File[] all = c.getFilesDir().listFiles((d, n) -> KEPT.matcher(n).matches());
+        try (OutputStream out = c.getContentResolver().openOutputStream(to, "wt"); ZipOutputStream z = new ZipOutputStream(out)) {
+            if (all != null) {
+                for (File f : all) {
+                    z.putNextEntry(new ZipEntry(f.getName()));
+                    java.nio.file.Files.copy(f.toPath(), z);
+                    z.closeEntry();
+                }
+            }
+            z.finish();
+            c.getMainExecutor().execute(() -> toast(c, "Backed up"));
+        } catch (IOException | RuntimeException e) {
+            c.getMainExecutor().execute(() -> toast(c, "Couldn't make the backup"));
+        }
+    }
+
+    /** Unpacks a backup into "restore" for Rust to look through. Only files a backup holds come out. */
+    static void restore(Context c, Uri from) {
+        File into = new File(c.getFilesDir(), "restore");
+        try (InputStream in = c.getContentResolver().openInputStream(from); ZipInputStream z = new ZipInputStream(in)) {
+            into.mkdirs();
+            for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                if (e.isDirectory() || !KEPT.matcher(e.getName()).matches()) continue;
+                java.nio.file.Files.copy(z, new File(into, e.getName()).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException e) {
+            // Whatever came out is checked by Rust, which says if it isn't a backup.
+        }
+        Pad.done(Pad.RESTORE, 0, 0);
+    }
+
+    static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] some = new byte[1 << 16];
+        for (int n; (n = in.read(some)) > 0; ) out.write(some, 0, n);
     }
 
     /** The note's name, left here by Rust. */

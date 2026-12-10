@@ -9,6 +9,10 @@ pub const PAPER: Rgba = rgb(0xffffff);
 pub const BASE: Rgba = rgb(0xf4f6f3);
 pub const DESK: Rgba = rgb(0xe6eae5);
 pub const INK: Rgba = rgb(0x0a0e0c);
+/// The app's own ink and cards. A hair off INK and PAPER, so that `dim` can
+/// tell them from what's written on a page.
+pub const TEXT: Rgba = rgb(0x0a0e0d);
+pub const CARD: Rgba = rgb(0xfefffe);
 pub const LINE: Rgba = rgb(0xdbe1da);
 pub const SOFT: Rgba = rgb(0x5f6a64);
 /// Whatever is chosen, or done.
@@ -42,6 +46,42 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 pub fn alpha(c: Rgba, a: f32) -> Rgba {
     [c[0], c[1], c[2], (c[3] as f32 * a) as u8]
+}
+
+/// How the app's own colours look in the dark.
+pub fn dim(c: Rgba) -> Rgba {
+    let d = match [c[0], c[1], c[2], 255] {
+        BASE => rgb(0x141816),
+        CARD => rgb(0x1f2522),
+        TEXT => rgb(0xf1f5f2),
+        LINE => rgb(0x353d39),
+        SOFT => rgb(0xa1ada6),
+        IDLE => rgb(0x6f7a74),
+        _ => return c,
+    };
+    [d[0], d[1], d[2], c[3]]
+}
+
+/// Hue, saturation and brightness, each 0 to 1.
+pub fn hsv(c: Rgba) -> [f32; 3] {
+    let [r, g, b] = [c[0], c[1], c[2]].map(|v| v as f32 / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let d = most - least;
+    let h = match () {
+        _ if d < 1e-4 => 0.6,
+        _ if most == r => ((g - b) / d).rem_euclid(6.0) / 6.0,
+        _ if most == g => ((b - r) / d + 2.0) / 6.0,
+        _ => ((r - g) / d + 4.0) / 6.0,
+    };
+    [h, if most > 0.0 { d / most } else { 0.0 }, most]
+}
+
+pub fn from_hsv([h, s, v]: [f32; 3]) -> Rgba {
+    let f = |n: f32| {
+        let k = (n + h * 6.0) % 6.0;
+        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+    };
+    [f(5.0), f(3.0), f(1.0), 255]
 }
 
 pub fn dark(c: Rgba) -> bool {

@@ -5,6 +5,7 @@ use smartnotes::app::*;
 use smartnotes::gpu::{Gpu, FORMAT};
 use smartnotes::hand;
 use smartnotes::model::Template;
+use smartnotes::settings::{Set, Theme, Topic};
 use smartnotes::shapes::Shape;
 use smartnotes::store::View;
 use std::{fs::File, path::Path};
@@ -218,6 +219,8 @@ fn lasso(a: &mut App) {
     pen(a, &[[560.0, 330.0], [960.0, 330.0], [960.0, 760.0], [560.0, 760.0], [560.0, 340.0]], true);
 }
 
+const ALL: Can = Can { pictures: true, pdfs: true, audio: true, export: true, camera: true, dark: true, awake: true, backup: true, owner: true };
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().unwrap_or_else(|| "target/snapshots".into());
@@ -280,12 +283,12 @@ fn main() {
             a.tap(Hit::Menu(Menu::Words));
         }),
         ("insert", 2.0, |a| {
-            a.can = Can { pictures: true, pdfs: true, audio: true, export: true };
+            a.can = ALL;
             a.open(1);
             a.tap(Hit::Menu(Menu::Insert));
         }),
         ("more", 2.0, |a| {
-            a.can = Can { pictures: true, pdfs: true, audio: true, export: true };
+            a.can = ALL;
             a.open(1);
             a.tap(Hit::Menu(Menu::More));
         }),
@@ -359,6 +362,40 @@ fn main() {
         ("one", 3.0, |a| {
             a.open(0);
             a.look_at(Some(1));
+        }),
+        ("ai", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Settings(Topic::Ai));
+        }),
+        ("look", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Settings(Topic::Look));
+        }),
+        ("dark", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Settings(Topic::Look));
+            a.tap(Hit::Set(Set::Theme(Theme::Dark)));
+        }),
+        ("pen", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Settings(Topic::Writing));
+        }),
+        ("paper", 2.0, |a| a.tap(Hit::Settings(Topic::Notes))),
+        ("lock", 2.0, |a| a.tap(Hit::Settings(Topic::Lock))),
+        ("pin", 2.0, |a| {
+            a.tap(Hit::Settings(Topic::Lock));
+            a.tap(Hit::ChangePin);
+            a.key('4');
+            a.key('2');
+        }),
+        ("backup", 2.0, |a| {
+            a.can = ALL;
+            a.tap(Hit::Settings(Topic::Backup));
+        }),
+        ("about", 2.0, |a| a.tap(Hit::Settings(Topic::About))),
+        ("helper", 2.0, |a| {
+            a.open(0);
+            a.tap(Hit::Menu(Menu::Ai));
         }),
     ];
     for (name, at, set) in scenes {

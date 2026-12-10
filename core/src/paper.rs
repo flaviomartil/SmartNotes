@@ -1,23 +1,20 @@
 //! Draws a note's pages: paper, pictures, words, question frames and ink.
 use crate::app::{App, Field, Hit, Screen, HINT, RUB_SIZES, SIZES};
-use crate::draw::{rect, Camera, Face, Layer, Pattern, Rect, Shape as Mark};
-use crate::model::{page_rect, Body, Item, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
+use crate::draw::{rect, Camera, Face, Layer, Pattern, Rect, Shape as Mark, Text};
+use crate::icons::{icon, CHECK, LOCK};
+use crate::model::{page_rect, Body, Item, Look, Nib, Point, State, Template, PAGE_GAP, PAGE_H, PAGE_W};
 use crate::shapes;
 use crate::theme::*;
 use crate::tools::{Gap, Live};
+use crate::words::{self, LEAD};
 
-const BAR: f32 = 5.0;
+/// How thick a mark is, for each size it comes in.
+pub(crate) fn bar_width(size: u8) -> f32 {
+    [3.0, 5.0, 9.0][size as usize % 3]
+}
+
 const NOTCH: f32 = 13.0;
 pub(crate) const RULE: f32 = 36.0;
-
-pub(crate) fn state_color(s: State) -> Rgba {
-    match s {
-        State::Unread => IDLE,
-        State::Reading => COBALT,
-        State::Right => OK,
-        State::Wrong => BAD,
-    }
-}
 
 /// A smooth ribbon through the pen's points.
 pub(crate) fn ribbon(l: &mut Layer, pts: &[Point], nib: Nib, dy: f32, c: Rgba) {
@@ -60,7 +57,110 @@ pub(crate) fn rule(l: &mut Layer, r: Rect, t: Template, k: f32, paper: Rgba) {
         Template::Dots => l.pattern(r, Pattern::Dots, RULE * 0.75 * k, 1.1 * k.max(0.7), mix(paper, ink, 0.3)),
         Template::Lines => l.pattern(r, Pattern::Lines, RULE * k, 0.6 * k.max(0.8), mix(paper, ink, 0.2)),
         Template::Grid => l.pattern(r, Pattern::Grid, RULE * k, 0.6 * k.max(0.8), mix(paper, ink, 0.15)),
+        Template::Narrow => l.pattern(r, Pattern::Lines, RULE * 0.7 * k, 0.6 * k.max(0.8), mix(paper, ink, 0.2)),
+        _ => {
+            for (a, b, heavy) in ruling(t) {
+                let half = if heavy { 0.9 } else { 0.6 } * k.max(0.5);
+                let m = rect(r.x + a[0] * k - half, r.y + a[1] * k - half, (b[0] - a[0]) * k + 2.0 * half, (b[1] - a[1]) * k + 2.0 * half);
+                if m.x < r.right() && m.y < r.bottom() {
+                    let m = rect(m.x, m.y, m.right().min(r.right()) - m.x, m.bottom().min(r.bottom()) - m.y);
+                    l.fill(m, mix(paper, ink, if heavy { 0.45 } else { 0.2 }));
+                }
+            }
+        }
     }
+}
+
+/// The lines on a fancier page: both ends, and whether it's a bold one.
+pub(crate) fn ruling(t: Template) -> Vec<([f32; 2], [f32; 2], bool)> {
+    let mut v = Vec::new();
+    let mut across = |x: f32, y: f32, to: f32, heavy: bool| v.push(([x, y], [to, y], heavy));
+    let steps = |from: f32, to: f32, gap: f32| (0..=((to - from) / gap) as usize).map(move |i| from + i as f32 * gap);
+    match t {
+        Template::Cornell => {
+            steps(RULE * 4.0, 1200.0, RULE).for_each(|y| across(0.0, y, PAGE_W, false));
+            across(0.0, RULE * 3.0, PAGE_W, true);
+            across(0.0, 1224.0, PAGE_W, true);
+            v.push(([320.0, RULE * 3.0], [320.0, 1224.0], true));
+        }
+        Template::Music => {
+            for top in steps(110.0, 1340.0, 170.0) {
+                (0..5).for_each(|i| across(56.0, top + i as f32 * 18.0, PAGE_W - 56.0, false));
+            }
+        }
+        Template::Todo => {
+            for y in steps(120.0, 1420.0, 64.0) {
+                let (top, low) = (y - 34.0, y - 4.0);
+                let side = |x: f32| ([x, top], [x, low], true);
+                v.extend([([120.0, y], [PAGE_W - 60.0, y], false), ([60.0, top], [90.0, top], true), ([60.0, low], [90.0, low], true), side(60.0), side(90.0)]);
+            }
+        }
+        Template::Columns => {
+            steps(RULE * 2.0, PAGE_H - RULE, RULE).for_each(|y| across(0.0, y, PAGE_W, false));
+            v.push(([PAGE_W / 2.0, 0.0], [PAGE_W / 2.0, PAGE_H], true));
+        }
+        Template::Graph => {
+            let gap = PAGE_W / 47.0;
+            for (i, y) in steps(gap, PAGE_H - 1.0, gap).enumerate() {
+                across(0.0, y, PAGE_W, i % 5 == 4);
+            }
+            for (i, x) in steps(gap, PAGE_W - 1.0, gap).enumerate() {
+                v.push(([x, 0.0], [x, PAGE_H], i % 5 == 4));
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
+/// Sets a text box on the page. Returns where the last line ends.
+#[allow(clippy::too_many_arguments)]
+fn set(l: &mut Layer, t: &mut Text, b: Rect, text: &str, size: f32, look: &Look, ticks: u64, sums: bool, c: Rgba, paper: Rgba) -> (f32, f32) {
+    let face = words::face(look);
+    let mut end = (b.x, b.y);
+    let mut ticked = false;
+    for (n, r) in words::runs(t, text, size, look, ticks, b.w, sums).into_iter().enumerate() {
+        let (x, y) = (b.x + r.x, b.y + n as f32 * size * LEAD);
+        if look.fill && r.w > 0.0 {
+            let f = if dark(paper) { mix(MARKERS[0], paper, 0.7) } else { MARKERS[0] };
+            l.round(rect(x - 4.0, y + size * 0.1, r.w + 8.0, size * 1.2), 4.0, 0.0, f, f);
+        }
+        match r.mark {
+            words::Mark::None => {}
+            words::Mark::Dot => {
+                ticked = false;
+                let k = size * 0.13;
+                l.round(rect(b.x + size * 0.6 - k, y + size * 0.66 - k, 2.0 * k, 2.0 * k), k, 0.0, c, c);
+            }
+            words::Mark::Number(k) => {
+                ticked = false;
+                l.text(t, face, size, b.x + size * 0.1, y + size, c, &format!("{k}."));
+            }
+            words::Mark::Check(on) => {
+                ticked = on;
+                let k = size * 0.86;
+                let s = rect(b.x + size * 0.08, y + size * 0.24, k, k);
+                l.round(s, k * 0.24, (size * 0.07).max(1.2), if on { LIME } else { alpha(paper, 0.0) }, if on { INK } else { c });
+                if on {
+                    icon(l, CHECK, s.x + k / 2.0, s.y + k / 2.0, k / 30.0, INK);
+                }
+            }
+        }
+        let c = if ticked { mix(c, paper, 0.5) } else { c };
+        let wide = l.text(t, face, size, x, y + size, c, &r.text);
+        let thin = (size * 0.06).max(1.0);
+        if look.under && r.w > 0.0 {
+            l.fill(rect(x, y + size * 1.1, r.w, thin), c);
+        }
+        if (look.strike || ticked) && r.w > 0.0 {
+            l.fill(rect(x, y + size * 0.66, r.w, thin), c);
+        }
+        if let Some(s) = r.sum {
+            l.text(t, Face::SemiBold, size, x + r.w + size * 0.3, y + size, mix(OK, paper, 0.1), &s);
+        }
+        end = (wide, y);
+    }
+    end
 }
 
 impl App {
@@ -68,6 +168,7 @@ impl App {
         let Screen::Note(id) = self.screen else { return };
         let cam = self.camera;
         let scale = cam.zoom * self.scene.density;
+        let dim = self.dark();
         let s = &mut self.scene;
         s.camera = cam;
         for l in [&mut s.under, &mut s.mid, &mut s.live, &mut s.live_marker, &mut s.over] {
@@ -76,7 +177,7 @@ impl App {
         let note = &self.notes[id];
         let paper = TINTS[note.tint as usize % TINTS.len()];
         s.night = dark(paper);
-        let desk = if s.night { rgb(0x08090a) } else { DESK };
+        let desk = if s.night || dim { rgb(0x08090a) } else { DESK };
         let [x0, y0] = cam.to_world(0.0, 0.0);
         let view = rect(x0, y0, self.w / cam.zoom, self.h / cam.zoom);
         s.under.fill(view, desk);
@@ -97,7 +198,7 @@ impl App {
         let note = &self.notes[id];
         let add = rect(0.0, note.bottom() + PAGE_GAP, PAGE_W, 72.0);
         if !self.reading {
-            let c = if s.night { rgb(0xb9c2bc) } else { SOFT };
+            let c = if s.night || dim { rgb(0xb9c2bc) } else { SOFT };
             let pill = rect(PAGE_W / 2.0 - 96.0, add.y + 8.0, 192.0, 56.0);
             s.under.round(pill, 28.0, 0.0, mix(desk, c, 0.12), desk);
             s.under.text_mid(&mut s.text, Face::Regular, 20.0, PAGE_W / 2.0, add.y + 43.0, c, "Add page");
@@ -141,18 +242,14 @@ impl App {
             b.y += gap.shift(i.question, mx, my);
             match &i.body {
                 Body::Picture(p) => self.scene.pictures.push((*p, b, [0.0, 0.0, 1.0, 1.0])),
-                Body::Words { text, size, color, bold } => {
-                    let face = if *bold { Face::SemiBold } else { Face::Regular };
+                Body::Words { text, size, color, look, ticks } => {
                     let c = mix(seen(*color, paper), paper, self.fade(i.question));
                     let l = &mut self.scene.mid;
                     if editing == Some(k) {
                         l.frame(b.grow(10.0), 1.5, alpha(COBALT, 0.05), COBALT);
                     }
-                    let mut end = (b.x, b.y);
-                    for (n, line) in self.scene.text.wrap(face, *size, text, b.w).iter().enumerate() {
-                        let y = b.y + n as f32 * size * 1.35;
-                        end = (l.text(&mut self.scene.text, face, *size, b.x, y + size, c, line), y);
-                    }
+                    let sums = self.shelf.prefs.sums;
+                    let end = set(l, &mut self.scene.text, b, text, *size, look, *ticks, sums, c, paper);
                     if editing == Some(k) {
                         l.fill(rect(end.0 + 1.0, end.1 + size * 0.15, 2.0, size * 1.05), COBALT);
                     }
@@ -168,11 +265,14 @@ impl App {
         let (mut ink, mut marker) = (std::mem::take(&mut s.ink), std::mem::take(&mut s.marker));
         ink.clear(scale, false);
         marker.clear(scale, false);
+        let heard = self.playing.and_then(|(k, since)| Some((self.notes[id].clips.get(k)?.id, self.now - since)));
         for s in self.notes[id].live_items() {
             let Body::Ink { points, nib, color } = &s.body else { continue };
             let [x, y] = s.middle();
             let dy = gap.shift(s.question, x, y);
-            let fade = self.fade(s.question);
+            // While a recording plays, what hasn't been written yet is faint.
+            let later = heard.is_some_and(|(id, at)| s.heard.is_some_and(|h| h.0 == id && h.1 as f64 > at));
+            let fade = self.fade(s.question).max(if later { 0.85 } else { 0.0 });
             if *nib == Nib::Marker {
                 ribbon(&mut marker, points, *nib, dy, mix(*color, paper, fade));
             } else {
@@ -239,7 +339,10 @@ impl App {
             let k = t.map_or(0.0, |t| ((t - from) / len).clamp(0.0, 1.0)) as f32;
             1.0 - (1.0 - k).powi(3)
         };
-        let (close, pop) = (ease(0.1, 0.6), ease(0.6, 0.4));
+        let (close, pop) = (ease(0.1, 0.6), if self.shelf.prefs.party { ease(0.6, 0.4) } else { 0.0 });
+        let bar = bar_width(self.shelf.prefs.bar);
+        let colors: Vec<Rgba> = lines.iter().map(|l| tone(self.mark(l.state))).collect();
+        let good = self.mark(State::Right);
 
         let l = &mut self.scene.mid;
         let (x, y, r, b) = (f.x, f.y, f.right(), f.bottom());
@@ -266,9 +369,9 @@ impl App {
             if top > at {
                 l.fill(rect(x, at, side, top - at), tone(black));
             }
-            let c = tone(state_color(line.state));
+            let c = colors[i];
             if line.state == State::Wrong {
-                let (n, w) = (x - NOTCH, 4.0);
+                let (n, w) = (x - NOTCH, bar.min(NOTCH - 2.0));
                 l.fill(rect(n, top, NOTCH + 2.0, end - top), paper);
                 l.fill(rect(n, top, w, end - top), c);
                 l.fill(rect(n, top, NOTCH + 2.0, w), c);
@@ -276,7 +379,7 @@ impl App {
                 targets.push((rect(x - 34.0, top, 62.0, end - top), i));
             } else {
                 // The sliver past the end hides the seam with the next line.
-                l.fill(rect(x, top, BAR, (end - top + 0.6).min(b - top)), c);
+                l.fill(rect(x, top, bar, (end - top + 0.6).min(b - top)), c);
             }
             at = end;
         }
@@ -295,15 +398,15 @@ impl App {
                 }
                 left -= d;
             };
-            let g = tone(OK);
-            leg(f.h, &mut |d| l.fill(rect(x, y, BAR, d), g));
+            let g = tone(good);
+            leg(f.h, &mut |d| l.fill(rect(x, y, bar, d), g));
             leg(f.w, &mut |d| l.fill(rect(x, b - w, d, w), g));
             leg(f.h, &mut |d| l.fill(rect(r - w, b - d, w, d), g));
             leg(f.w, &mut |d| l.fill(rect(r - d, y, d, w), g));
         }
 
         let tab = rect(x, y, 54.0, 40.0);
-        l.fill(tab, tone(mix(black, OK, close)));
+        l.fill(tab, tone(mix(black, good, close)));
         l.text_mid(&mut self.scene.text, Face::SemiBold, 20.0, x + 27.0, y + 27.0, if close > 0.5 { PAPER } else { paper }, &number);
 
         if chrome > 0.5 && !self.reading {
@@ -319,7 +422,9 @@ impl App {
         let Some((q, _)) = self.hint else { return };
         let question = &self.notes[id].questions[q];
         let Some(script) = &question.script else { return };
-        let (f, hint) = (question.frame, &script.hint);
+        let f = question.frame;
+        let tell = self.shelf.prefs.answers && !script.answer.is_empty();
+        let hint = if tell { &script.answer } else { &script.hint };
         let k = ((gap.by / HINT - 0.45) / 0.55).clamp(0.0, 1.0);
         if k <= 0.0 {
             return;
@@ -380,13 +485,15 @@ impl App {
                             }
                         }
                     }
-                    Body::Words { text, size, color, bold } => {
-                        let face = if *bold { Face::SemiBold } else { Face::Regular };
-                        for (j, line) in self.scene.text.wrap(face, *size, text, s.bounds.w).iter().enumerate() {
-                            let wide = self.scene.text.width(face, *size, line);
-                            let y = s.bounds.y + (j as f32 * 1.35 + 0.68) * size;
-                            if wide > 0.0 {
-                                l.capsule(pt(s.bounds.x, y), pt(s.bounds.x + wide, y), size * k * 0.2, size * k * 0.2, mix(seen(*color, paper), paper, 0.35));
+                    Body::Words { text, size, color, look, .. } => {
+                        for (j, r) in words::runs(&self.scene.text, text, *size, look, 0, s.bounds.w, false).iter().enumerate() {
+                            let (x, y) = (s.bounds.x + r.x, s.bounds.y + (j as f32 * LEAD + 0.68) * size);
+                            if r.mark != words::Mark::None {
+                                let k0 = size * 0.4;
+                                l.capsule(pt(s.bounds.x + k0, y), pt(s.bounds.x + k0 + 0.1, y), size * k * 0.3, size * k * 0.3, seen(*color, paper));
+                            }
+                            if r.w > 0.0 {
+                                l.capsule(pt(x, y), pt(x + r.w, y), size * k * 0.2, size * k * 0.2, mix(seen(*color, paper), paper, 0.35));
                             }
                         }
                     }
@@ -413,6 +520,12 @@ impl App {
             .chain(p.back.map(|b| (b, page_rect(page))))
             .collect();
         let template = n.template;
+        if n.locked && !ui {
+            let l = &mut self.scene.under;
+            l.fill(r, LINE);
+            icon(&mut self.scene.mid, LOCK, r.x + r.w / 2.0, r.y + r.h / 2.0, (r.w / 60.0).min(1.8), TEXT);
+            return;
+        }
         let s = &mut self.scene;
         let l = if ui { &mut s.ui } else { &mut s.under };
         l.fill(r, if p.back.is_some() { PAPER } else { paper });
