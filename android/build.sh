@@ -24,6 +24,9 @@ javac -nowarn --release 11 -classpath "$JAR" -d "$OUT/classes" java/com/tverma10
 (cd "$OUT/apk" && zip -q0 ../raw.apk classes.dex lib/arm64-v8a/libsmartnotes.so)
 "$TOOLS/zipalign" -f -P 16 4 "$OUT/raw.apk" "$OUT/aligned.apk"
 
-[ -f "$KEY" ] || keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
+if [ ! -f "$KEY" ]; then
+    mkdir -p "$(dirname "$KEY")"
+    keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Android Debug"
+fi
 "$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --out "$OUT/SmartNotes.apk" "$OUT/aligned.apk"
 ls -lh "$OUT/SmartNotes.apk"
