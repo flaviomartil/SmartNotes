@@ -1,0 +1,203 @@
+//! The SmartNotes AI page: what checking looks like, and what's still to come.
+use crate::app::*;
+use crate::demo;
+use crate::draw::{rect, Face, Rect, EDGE};
+use crate::hand;
+use crate::icons::*;
+use crate::model::{Nib, Point, State};
+use crate::paper::{bar_width, ribbon};
+use crate::settings::{line, Column, End, Line, Set};
+use crate::theme::*;
+
+impl App {
+    /// The colour for a result.
+    pub(crate) fn mark(&self, s: State) -> Rgba {
+        match s {
+            State::Unread => IDLE,
+            State::Reading => COBALT,
+            State::Right if self.shelf.prefs.safe => rgb(0x1769c9),
+            State::Wrong if self.shelf.prefs.safe => rgb(0xd86a00),
+            State::Right => OK,
+            State::Wrong => BAD,
+        }
+    }
+
+    /// Opens the sample note and plays it.
+    pub(crate) fn play_demo(&mut self) {
+        let old = self.notes.iter().position(|n| n.demo && n.questions.len() == 3 && n.trashed.is_none() && !n.locked);
+        let i = old.unwrap_or_else(|| {
+            let id = self.new_id();
+            let now = crate::store::now();
+            self.notes.push(crate::model::Note { id, edited: now, made: now, ..demo::equations() });
+            self.notes.len() - 1
+        });
+        self.touch(i);
+        self.open(i);
+        self.replay();
+    }
+
+    pub(crate) fn draw_ai(&mut self, c: &mut Column) {
+        self.draw_hero(c);
+        let p = &self.shelf.prefs;
+        let (answers, bar) = (p.answers, p.bar);
+        let a = |on: bool, name: &'static str| (name, Hit::Set(Set::Answers(on)), answers == on);
+        let b = |k: u8, name: &'static str| (name, Hit::Set(Set::Bar(k)), bar == k);
+        self.group(
+            c,
+            "Marks",
+            vec![
+                line("On a wrong line", "Tap the mark to see it", End::Pick(vec![a(false, "Give a hint"), a(true, "Show the answer")])),
+                line("Mark size", "", End::Pick(vec![b(0, "Thin"), b(1, "Medium"), b(2, "Thick")])),
+                line("Blue and orange marks", "Easier to tell apart than green and red", End::Switch(Set::Safe)),
+                line("Pop when solved", "A finished question stands out", End::Switch(Set::Party)),
+            ],
+        );
+        self.group(c, "Worksheets", vec![line("Box the questions", "When a PDF or photo comes in", End::Switch(Set::Find))]);
+        self.group(c, "Typing", vec![line("Work out sums", "Type 12 × 4 = in a text box", End::Switch(Set::Sums))]);
+        self.draw_questions(c);
+        let soon = |name: &str, sub: &str| line(name, sub, End::Soon);
+        self.group(
+            c,
+            "Coming later",
+            vec![
+                soon("Read your handwriting", "So your own questions can be checked"),
+                soon("Check each line", "Marks appear as you finish a line"),
+                soon("Explain a mistake", "Why a line is wrong, in plain words"),
+                soon("Search handwriting", "Find a word you wrote by hand"),
+            ],
+        );
+        self.note_under(c, "Reading and checking will happen on this tablet. A line the app isn't sure about stays grey.");
+    }
+
+    /// What checking looks like, with the marks as they're set.
+    fn draw_hero(&mut self, c: &mut Column) {
+        let two = c.w >= 560.0;
+        let h = 356.0;
+        let r = rect(c.x, c.y, c.w, h);
+        let l = &mut self.scene.ui;
+        l.block(r, 20.0);
+        l.card(r, 20.0);
+        let t = &mut self.scene.text;
+        l.text(t, Face::SemiBold, 24.0, r.x + 24.0, r.y + 46.0, TEXT, "Checks your math as you write");
+        l.text(t, Face::Regular, 16.0, r.x + 24.0, r.y + 72.0, SOFT, "For now this only works in the sample note.");
+
+        // A strip of page with a question or two on it.
+        let page = rect(r.x + EDGE, r.y + 94.0, r.w - 2.0 * EDGE, 186.0);
+        l.fill(page, PAPER);
+        l.pattern(page, crate::draw::Pattern::Dots, 22.0, 0.9, rgb(0xd5dcd6));
+        l.fill(rect(page.x, page.y, page.w, 1.0), LINE);
+        l.fill(rect(page.x, page.bottom(), page.w, 1.0), LINE);
+        let half = if two { (page.w - 84.0) / 2.0 } else { page.w - 48.0 };
+        let said = if self.shelf.prefs.answers { "It should be 2x + 6 = 14." } else { "Look again at 2(x + 3)." };
+        self.draw_sample(rect(page.x + 32.0, page.y + 20.0, half.min(300.0), 144.0), "1", &[("2(x+3)=14", State::Right), ("2x+3=14", State::Wrong)], said);
+        if two {
+            self.draw_sample(rect(page.x + 52.0 + half, page.y + 20.0, half.min(300.0), 138.0), "2", &[("x+5=9", State::Right), ("x=4", State::Right)], "");
+        }
+        let b = rect(r.x + 20.0, r.bottom() - 62.0, 176.0, 48.0);
+        let l = &mut self.scene.ui;
+        l.chosen(b, 14.0);
+        icon(l, PLAY, b.x + 28.0, b.y + 24.0, 0.8, INK);
+        l.text(&mut self.scene.text, Face::SemiBold, 17.0, b.x + 50.0, b.y + 30.0, INK, "Play the demo");
+        self.hit(b, Hit::PlayDemo);
+        c.y = r.bottom() + 36.0;
+    }
+
+    /// One boxed question.
+    fn draw_sample(&mut self, f: Rect, number: &str, lines: &[(&str, State)], said: &str) {
+        let solved = lines.iter().all(|l| l.1 == State::Right);
+        let colors: Vec<Rgba> = lines.iter().map(|l| self.mark(l.1)).collect();
+        let (party, bar) = (self.shelf.prefs.party, bar_width(self.shelf.prefs.bar));
+        let l = &mut self.scene.ui;
+        if solved && party {
+            let o = 9.0;
+            l.frame(rect(f.x + o, f.y + o, f.w, f.h), EDGE, LIME, INK);
+            l.frame(f, EDGE, PAPER, INK);
+        } else {
+            l.frame(f, EDGE, alpha(PAPER, 0.0), INK);
+        }
+        let step = 46.0;
+        for (i, (work, state)) in lines.iter().enumerate() {
+            let y = f.y + 62.0 + i as f32 * step;
+            for (_, strokes) in hand::write(work, f.x + 58.0, y, 23.0, 11 + i as u32) {
+                for s in strokes {
+                    let s: Vec<Point> = s.into_iter().map(|p| Point { r: p.r * 0.72, ..p }).collect();
+                    ribbon(l, &s, Nib::Ball, 0.0, INK);
+                }
+            }
+            let (top, end) = (if i == 0 { f.y } else { y - 34.0 }, y + step - 34.0);
+            let c = colors[i];
+            if *state == State::Wrong {
+                let x = f.x - 11.0;
+                l.fill(rect(x, top, 13.0, end - top), PAPER);
+                l.fill(rect(x, top, bar, end - top), c);
+                l.fill(rect(x, top, 13.0, bar.min(4.0)), c);
+                l.fill(rect(x, end - bar.min(4.0), 13.0, bar.min(4.0)), c);
+            } else {
+                l.fill(rect(f.x, top, bar, end - top), c);
+            }
+        }
+        let tab = if solved { colors[0] } else { INK };
+        if solved {
+            l.frame(f, bar.min(4.0), alpha(PAPER, 0.0), tab);
+        }
+        let t = rect(f.x, f.y, 38.0, 28.0);
+        l.fill(t, tab);
+        l.text_mid(&mut self.scene.text, Face::SemiBold, 15.0, t.x + 19.0, t.y + 20.0, PAPER, number);
+        if !said.is_empty() {
+            l.text(&mut self.scene.text, Face::Regular, 15.0, f.x + 58.0, f.bottom() - 10.0, PLUM, said);
+        }
+    }
+
+    /// Every boxed question, the ones needing a look first.
+    fn draw_questions(&mut self, c: &mut Column) {
+        let mut all: Vec<(usize, usize, State)> = Vec::new();
+        for (i, n) in self.notes.iter().enumerate().filter(|(_, n)| n.trashed.is_none() && !n.locked) {
+            all.extend(n.alive().map(|q| (i, q, n.state(q))));
+        }
+        let count = |s: State| all.iter().filter(|q| q.2 == s).count();
+        let (solved, wrong) = (count(State::Right), count(State::Wrong));
+        self.scene.ui.text(&mut self.scene.text, Face::SemiBold, 15.0, c.x + 4.0, c.y + 18.0, SOFT, "Your questions");
+        c.y += 32.0;
+        if all.is_empty() {
+            let tip = line("None yet", "In a note, tap the box tool and drag around a question", End::Word(String::new()));
+            return self.group(c, "", vec![tip]);
+        }
+        let w = (c.w - 24.0) / 3.0;
+        let tiles = [(all.len(), "Boxed", TEXT), (solved, "Solved", self.mark(State::Right)), (wrong, "To fix", self.mark(State::Wrong))];
+        for (i, (n, name, color)) in tiles.into_iter().enumerate() {
+            let r = rect(c.x + i as f32 * (w + 12.0), c.y, w, 88.0);
+            let l = &mut self.scene.ui;
+            l.card(r, 16.0);
+            l.text(&mut self.scene.text, Face::SemiBold, 34.0, r.x + 20.0, r.y + 46.0, color, &n.to_string());
+            l.text(&mut self.scene.text, Face::Regular, 15.0, r.x + 20.0, r.y + 71.0, SOFT, name);
+        }
+        c.y += 100.0;
+        // Solved ones need nothing more.
+        let rank = |s: State| match s {
+            State::Wrong => 0,
+            State::Reading => 1,
+            State::Unread => 2,
+            State::Right => 3,
+        };
+        all.sort_by_key(|q| rank(q.2));
+        let lines: Vec<Line> = all
+            .iter()
+            .filter(|q| q.2 != State::Right)
+            .take(5)
+            .map(|&(i, q, s)| {
+                let n = &self.notes[i];
+                let sub = match s {
+                    State::Wrong => "Has a mistake",
+                    State::Reading => "Started",
+                    _ => "Not checked",
+                };
+                Line { dot: Some(self.mark(s)), ..line(&format!("{}, question {}", n.name, n.number(q)), sub, End::Go(Hit::GoQuestion(i, q))) }
+            })
+            .collect();
+        if lines.is_empty() {
+            c.y += 16.0;
+        } else {
+            self.group(c, "", lines);
+        }
+    }
+}

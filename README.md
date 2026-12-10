@@ -1,30 +1,52 @@
 # SmartNotes
 
-Handwritten math notes that show you which line went wrong.
+A fast handwritten notes app for Android tablets.
 
-![Opening a note, fixing a wrong line, and solving the question](docs/media/demo.gif)
+![Browsing notes, then writing, drawing, moving and typing on a new page](docs/media/demo.gif)
 
-Each question sits in a box. The box's left edge fills in as you work: green
-for a line that follows, a red notch for one that doesn't. Tap the notch for a
-hint. When every line is right, the box closes.
-
-## Where it is
-
-The interface works. The checking in the picture is a scripted demo: the app
-can't read or check your handwriting yet, so your own lines stay grey. Notes
-aren't saved yet either. [What's next for that](docs/backend.md).
-
-## Use it
+## What it does
 
 | | |
 |---|---|
-| Write | Pen |
-| Erase a stroke | Hold the pen's button, or pick the eraser |
+| Worksheets | Open a PDF, share one from another app, or photograph a page. Each printed question gets its own box, and boxes never move the print. The library shows how many you've answered |
+| Write | Ball pen, fountain pen, brush and pencil, in five widths and 18 colours |
+| Highlight | Freehand or ruler-straight |
+| Erase | Whole strokes, or just the part you rub |
+| Draw shapes | Draw one roughly and it comes out tidy, or pick one and drag |
+| Select | Circle anything to move, resize, recolour, copy or paste it |
+| Type | Text boxes in four sizes, plain or bold |
+| Add | Pictures, photos from the camera, PDFs to write on, and sound recordings |
+| Pages | Ten kinds of paper in five colours. Add, copy, reorder, delete |
+| Organize | Folders, tags, favorites, search, and a trash that gives notes back |
+| Share | Save, share or print a note as a PDF (a worksheet goes out clean, without its boxes), or save a page as a picture |
+| Lock | Keep notes behind a PIN. Forgot it? Your tablet's own lock resets it |
+| Back up | All your notes in one file, and back again without doubling up |
+| Settings | Light, dark or match the tablet, what the pen's button does, steadier lines, paper for new notes, and more |
+
+Notes save themselves on the tablet. Nothing is sent anywhere.
+
+The tools slide away while you write and come back when you stop. Box your
+questions and tap a number to work on one at a time.
+
+## Not yet
+
+- **Checking math.** You can box a question, but its marks in the sample note
+  are a scripted demo. The app can't read handwriting, so your own lines stay
+  grey. [The plan](docs/backend.md).
+- **Searching handwriting.** Search finds note names and typed words.
+- Syncing between devices.
+
+## Gestures
+
+| | |
+|---|---|
 | Move around | One finger to scroll, two to zoom |
 | Undo, redo | Two-finger tap, three-finger tap |
-| Make a question | Pick the box tool and drag |
-| See one question | Tap its number |
-| Pen colour and width | Tap the pen again |
+| Erase quickly | Hold the pen's button (or choose what it does in Settings) |
+| Straighten a line | Hold the pen still at the end of it |
+| A note's menu | Hold the note |
+| Paste | Hold a finger on the page |
+| A tool's settings | Tap the tool again |
 
 ## Build it
 
@@ -50,8 +72,8 @@ box, letter and pen stroke. Nothing redraws unless something changes.
 | | |
 |---|---|
 | `core/` | The whole app. Needs no window, so tests drive it directly. |
-| `android/` | About 150 lines of Java that pass the pen and screen to Rust |
-| `desktop/` | The same, for a desktop window |
+| `android/` | A little Java for the screen, pen, keyboard and files |
+| `desktop/` | A desktop window, for working on the app |
 
 ```sh
 cargo test                        # behaviour

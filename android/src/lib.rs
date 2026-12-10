@@ -1,15 +1,17 @@
 //! Android shell. Java forwards the surface and the pen; one render thread owns
-//! the app and sleeps whenever nothing is changing.
+//! the app and sleeps whenever nothing is changing. What the app wants from Android
+//! (the keyboard, a picture) goes back through `next`, which a Java thread waits on.
 #![cfg(target_os = "android")]
 #![allow(non_snake_case)]
 
-use app::app::{App, Kind, Phase, Pointer};
+use app::app::{App, Ask, Can, Kind, Phase, Pointer};
 use app::gpu::Screen;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[link(name = "android")]
@@ -37,6 +39,82 @@ enum Msg {
     Touch { p: Pointer, age: f32 },
     Hover,
     Back(SyncSender<bool>),
+    Save(SyncSender<()>),
+    Key(char),
+    Done { what: c_int, id: u64, count: u64 },
+    /// The tablet went into dark mode, or out of it.
+    Night(bool),
+    /// Back in view.
+    Show,
+    /// Another app sent a PDF.
+    Worksheet,
+}
+
+// Both directions. Pad.java has the same numbers.
+const KEYBOARD: i64 = 1;
+const PICTURE: i64 = 2;
+const PDF: i64 = 3;
+const EXPORT: i64 = 4;
+const RECORD: i64 = 5;
+const STOP_RECORDING: i64 = 6;
+const PLAY: i64 = 7;
+const STOP_PLAYING: i64 = 8;
+const SHARE: i64 = 9;
+const PRINT: i64 = 10;
+const SHOT: i64 = 11;
+const CAMERA: i64 = 12;
+const BACKUP: i64 = 13;
+const RESTORE: i64 = 14;
+const OWNER: i64 = 15;
+const AWAKE: i64 = 16;
+const DARK: i64 = 17;
+
+/// What Java should do next: a number above, and an id in the bits over it.
+static ASKS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+static ASKED: Condvar = Condvar::new();
+
+/// The notes folder, set by Main.java.
+fn dir() -> PathBuf {
+    std::env::var_os("SMARTNOTES_DIR").unwrap_or_default().into()
+}
+
+fn named(name: &str, what: i64) -> i64 {
+    let _ = std::fs::write(dir().join("name.txt"), name);
+    what
+}
+
+fn pass_on(asks: Vec<Ask>) {
+    if asks.is_empty() {
+        return;
+    }
+    let mut out = ASKS.lock().unwrap();
+    // Closing one box to open another shouldn't drop the keyboard in between.
+    let keyboard = asks.iter().rposition(|a| matches!(a, Ask::Keyboard(_)));
+    for (i, ask) in asks.into_iter().enumerate() {
+        let (what, id) = match ask {
+            Ask::Keyboard(_) if keyboard != Some(i) => continue,
+            Ask::Keyboard(on) => (KEYBOARD, on as u64),
+            Ask::Picture(id) => (PICTURE, id),
+            Ask::Pdf(id) => (PDF, id),
+            // The PDF is always export.pdf in the notes folder, so only its name goes over.
+            Ask::Export(_, name) => (named(&name, EXPORT), 0),
+            Ask::Share(_, name) => (named(&name, SHARE), 0),
+            Ask::Print(_, name) => (named(&name, PRINT), 0),
+            Ask::Shot(_, name, page) => (named(&name, SHOT), page as u64),
+            Ask::Camera(id) => (CAMERA, id),
+            Ask::Backup => (BACKUP, 0),
+            Ask::Restore => (RESTORE, 0),
+            Ask::Owner => (OWNER, 0),
+            Ask::Awake(on) => (AWAKE, on as u64),
+            Ask::Dark(on) => (DARK, on as u64),
+            Ask::Record(id) => (RECORD, id),
+            Ask::StopRecording => (STOP_RECORDING, 0),
+            Ask::Play(id) => (PLAY, id),
+            Ask::StopPlaying => (STOP_PLAYING, 0),
+        };
+        out.push(what | (id as i64) << 8);
+    }
+    ASKED.notify_one();
 }
 
 static APP: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -67,6 +145,8 @@ fn run(rx: Receiver<Msg>) {
     // Drop order matters: the screen must go before the window it draws to.
     let mut out: Option<(Screen, Window)> = None;
     let mut due: Option<f64> = None;
+    let mut night = false;
+    let mut waiting = false;
     loop {
         let mut next = match due.filter(|_| out.is_some()) {
             None => match rx.recv() {
@@ -83,7 +163,26 @@ fn run(rx: Receiver<Msg>) {
                     let (dw, dh) = (w as f32 / density, h as f32 / density);
                     match &mut app {
                         Some(a) => a.resize(dw, dh, density),
-                        None => app = Some(App::new(dw, dh, density)),
+                        None => {
+                            let mut a = App::load(dw, dh, density, &dir());
+                            let yes = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+                            a.can = Can {
+                                pictures: true,
+                                pdfs: true,
+                                audio: true,
+                                export: true,
+                                camera: yes("SMARTNOTES_CAMERA"),
+                                dark: true,
+                                awake: true,
+                                backup: true,
+                                owner: yes("SMARTNOTES_SECURE"),
+                            };
+                            a.set_night(night);
+                            if std::mem::take(&mut waiting) {
+                                a.worksheet_in();
+                            }
+                            app = Some(a);
+                        }
                     }
                     out = match show(&instance, &window, w, h) {
                         Ok(s) => {
@@ -106,6 +205,48 @@ fn run(rx: Receiver<Msg>) {
                         a.pointer(&p);
                     }
                 }
+                Msg::Save(done) => {
+                    if let Some(a) = &mut app {
+                        a.hide();
+                    }
+                    let _ = done.send(());
+                }
+                Msg::Key(c) => {
+                    if let Some(a) = &mut app {
+                        a.key(c);
+                    }
+                }
+                Msg::Done { what, id, count } => {
+                    let Some(a) = &mut app else { break };
+                    match what as i64 {
+                        KEYBOARD => a.keyboard_gone(),
+                        PICTURE | CAMERA => a.picture_ready(id),
+                        RESTORE => a.restored(),
+                        OWNER => a.owner_here(),
+                        PDF => {
+                            let name = std::fs::read_to_string(dir().join("name.txt")).unwrap_or_default();
+                            a.pdf_ready(id, count, &name);
+                        }
+                        RECORD => a.recording_failed(),
+                        PLAY => a.played(),
+                        _ => {}
+                    }
+                }
+                Msg::Night(on) => {
+                    night = on;
+                    if let Some(a) = &mut app {
+                        a.set_night(on);
+                    }
+                }
+                Msg::Worksheet => match &mut app {
+                    Some(a) => a.worksheet_in(),
+                    None => waiting = true,
+                },
+                Msg::Show => {
+                    if let Some(a) = &mut app {
+                        a.show();
+                    }
+                }
                 Msg::Hover => {
                     if let Some(a) = &mut app {
                         a.hover(now());
@@ -117,10 +258,13 @@ fn run(rx: Receiver<Msg>) {
             }
             next = rx.try_recv().ok();
         }
-        let (Some(a), Some((screen, _))) = (&mut app, &mut out) else { continue };
+        let Some(a) = &mut app else { continue };
+        pass_on(std::mem::take(&mut a.asks));
+        let Some((screen, _)) = &mut out else { continue };
         let t = now();
         if a.wake().is_some_and(|w| w <= t) {
             screen.draw(a.frame(t));
+            pass_on(std::mem::take(&mut a.asks));
         }
         due = a.wake().map(|w| w.max(t + FRAME));
     }
@@ -164,7 +308,7 @@ pub extern "system" fn Java_com_tverma101_smartnotes_Pad_touch(
     pressure: f32,
     age: f32,
 ) {
-    let kind = [Kind::Finger, Kind::Pen, Kind::Eraser, Kind::Mouse][kind.clamp(0, 3) as usize];
+    let kind = [Kind::Finger, Kind::Pen, Kind::Eraser, Kind::Mouse, Kind::Button][kind.clamp(0, 4) as usize];
     let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Cancel][phase.clamp(0, 3) as usize];
     send(Msg::Touch { p: Pointer { id, kind, phase, x, y, pressure, time: 0.0 }, age });
 }
@@ -179,4 +323,47 @@ pub extern "system" fn Java_com_tverma101_smartnotes_Pad_back(_: *mut c_void, _:
     let (tx, rx) = sync_channel(1);
     send(Msg::Back(tx));
     rx.recv_timeout(Duration::from_secs(1)).unwrap_or(false) as u8
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_night(_: *mut c_void, _: *mut c_void, on: u8) {
+    send(Msg::Night(on != 0));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_worksheet(_: *mut c_void, _: *mut c_void) {
+    send(Msg::Worksheet);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_show(_: *mut c_void, _: *mut c_void) {
+    send(Msg::Show);
+}
+
+/// Going out of view: waits until everything is on disk.
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_save(_: *mut c_void, _: *mut c_void) {
+    let (tx, rx) = sync_channel(1);
+    send(Msg::Save(tx));
+    let _ = rx.recv_timeout(Duration::from_secs(2));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_key(_: *mut c_void, _: *mut c_void, c: c_int) {
+    if let Some(c) = char::from_u32(c as u32) {
+        send(Msg::Key(c));
+    }
+}
+
+/// Something Java was asked for is ready, or failed.
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_done(_: *mut c_void, _: *mut c_void, what: c_int, id: i64, count: c_int) {
+    send(Msg::Done { what, id: id as u64, count: count as u64 });
+}
+
+/// Waits for the app to want something.
+#[no_mangle]
+pub extern "system" fn Java_com_tverma101_smartnotes_Pad_next(_: *mut c_void, _: *mut c_void) -> i64 {
+    let mut asks = ASKED.wait_while(ASKS.lock().unwrap(), |a| a.is_empty()).unwrap();
+    asks.remove(0)
 }

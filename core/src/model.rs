@@ -1,56 +1,149 @@
-//! A note: strokes, question frames, and undo. Nothing here draws.
+//! A note and everything on its pages. Nothing here draws.
 use crate::draw::{rect, Rect};
 use crate::theme::Rgba;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+pub const PAGE_W: f32 = 1128.0;
+pub const PAGE_H: f32 = 1500.0;
+pub const PAGE_GAP: f32 = 28.0;
+pub const STRIDE: f32 = PAGE_H + PAGE_GAP;
+const ROOM: f32 = 36.0;
+const GAP: f32 = 28.0;
+
+pub type Id = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
     pub r: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ink {
-    Pen(u8),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Nib {
+    Ball,
+    Fountain,
+    Brush,
+    Pencil,
     Marker,
 }
 
 /// What a checker said about a stroke's line. Only demo strokes carry one so
 /// far; your own ink has none and is never called right or wrong.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
     pub line: u8,
     pub wrong: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct Stroke {
-    pub points: Vec<Point>,
-    pub ink: Ink,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum List {
+    #[default]
+    None,
+    Dots,
+    Numbers,
+    Checks,
+}
+
+/// How a text box is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub bold: bool,
+    pub under: bool,
+    pub strike: bool,
+    /// Coloured behind.
+    pub fill: bool,
+    pub side: Side,
+    pub list: List,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Body {
+    Ink { points: Vec<Point>, nib: Nib, color: Rgba },
+    /// `ticks` has a bit for each ticked line of a checklist.
+    Words { text: String, size: f32, color: Rgba, look: Look, ticks: u64 },
+    Picture(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub body: Body,
+    pub bounds: Rect,
     pub alive: bool,
     pub question: Option<usize>,
     pub reading: Option<Reading>,
-    pub bounds: Rect,
+    /// Which recording was running when it was made, and how far in.
+    pub heard: Option<(Id, f32)>,
 }
 
-impl Stroke {
-    pub fn new(points: Vec<Point>, ink: Ink) -> Self {
-        let mut b: Option<Rect> = None;
-        for p in &points {
-            let r = rect(p.x, p.y, 0.0, 0.0);
-            b = Some(b.map_or(r, |b| b.union(&r)));
-        }
-        Stroke { bounds: b.unwrap_or_default(), points, ink, alive: true, question: None, reading: None }
+impl Item {
+    pub fn new(body: Body, bounds: Rect) -> Self {
+        Item { body, bounds, alive: true, question: None, reading: None, heard: None }
     }
-    pub fn shift(&mut self, dy: f32) {
-        self.points.iter_mut().for_each(|p| p.y += dy);
+    pub fn ink(points: Vec<Point>, nib: Nib, color: Rgba) -> Self {
+        let b = around(&points);
+        Item::new(Body::Ink { points, nib, color }, b)
+    }
+    /// Turns ink about (ox, oy). Nothing else turns.
+    pub fn turn(&mut self, by: f32, ox: f32, oy: f32) {
+        let Body::Ink { points, .. } = &mut self.body else { return };
+        let (s, c) = by.sin_cos();
+        for p in points.iter_mut() {
+            let (x, y) = (p.x - ox, p.y - oy);
+            (p.x, p.y) = (ox + x * c - y * s, oy + x * s + y * c);
+        }
+        self.bounds = around(points);
+    }
+    /// Pen strokes, which are what questions read.
+    pub fn is_writing(&self) -> bool {
+        matches!(self.body, Body::Ink { nib, .. } if nib != Nib::Marker)
+    }
+    pub fn points(&self) -> &[Point] {
+        match &self.body {
+            Body::Ink { points, .. } => points,
+            _ => &[],
+        }
+    }
+    pub fn shift(&mut self, dx: f32, dy: f32) {
+        self.bounds.x += dx;
         self.bounds.y += dy;
+        if let Body::Ink { points, .. } = &mut self.body {
+            for p in points {
+                p.x += dx;
+                p.y += dy;
+            }
+        }
+    }
+    /// Grows or shrinks about (ox, oy).
+    pub fn scale(&mut self, k: f32, ox: f32, oy: f32) {
+        let b = &mut self.bounds;
+        *b = rect(ox + (b.x - ox) * k, oy + (b.y - oy) * k, b.w * k, b.h * k);
+        match &mut self.body {
+            Body::Ink { points, .. } => points.iter_mut().for_each(|p| *p = Point { x: ox + (p.x - ox) * k, y: oy + (p.y - oy) * k, r: p.r * k }),
+            Body::Words { size, .. } => *size *= k,
+            Body::Picture(_) => {}
+        }
+    }
+    pub fn recolor(&mut self, c: Rgba) {
+        match &mut self.body {
+            Body::Ink { color, .. } | Body::Words { color, .. } => *color = c,
+            Body::Picture(_) => {}
+        }
     }
     pub fn middle(&self) -> [f32; 2] {
         [self.bounds.x + self.bounds.w / 2.0, self.bounds.y + self.bounds.h / 2.0]
     }
     pub fn touches(&self, x: f32, y: f32, reach: f32) -> bool {
-        if !self.bounds.grow(reach + 4.0).has(x, y) {
+        if !self.bounds.grow(reach + 8.0).has(x, y) {
             return false;
         }
         let near = |a: &Point, b: &Point| {
@@ -58,22 +151,33 @@ impl Stroke {
             let t = (((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
             (x - a.x - dx * t).hypot(y - a.y - dy * t) < reach + a.r
         };
-        match self.points.as_slice() {
+        match self.points() {
+            [] => self.bounds.has(x, y),
             [p] => near(p, p),
             ps => ps.windows(2).any(|s| near(&s[0], &s[1])),
         }
     }
 }
 
+fn around(points: &[Point]) -> Rect {
+    let mut b: Option<Rect> = None;
+    for p in points {
+        let r = rect(p.x, p.y, 0.0, 0.0);
+        b = Some(b.map_or(r, |b| b.union(&r)));
+    }
+    b.unwrap_or_default()
+}
+
 /// How many strokes each demo line has once it is finished, and its hint.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Script {
     pub lines: Vec<usize>,
-    pub hint: &'static str,
+    pub hint: String,
+    pub answer: String,
     pub ignored: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub frame: Rect,
     pub alive: bool,
@@ -96,32 +200,103 @@ pub struct Line {
     pub state: State,
 }
 
-#[derive(Clone, Debug)]
-pub enum Op {
-    Draw(usize),
-    Erase(Vec<usize>),
-    Frame(usize),
-    Unframe(usize),
+/// A page, with the PDF page or picture behind it if it has one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub back: Option<Id>,
+    pub starred: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Template {
+    Blank,
+    #[default]
+    Dots,
+    Lines,
+    Grid,
+    Narrow,
+    Cornell,
+    Music,
+    Todo,
+    Columns,
+    Graph,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: Id,
+    pub seconds: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    pages: Vec<Page>,
+    items: Vec<Item>,
+    questions: Vec<Question>,
+}
+
+/// One undo step. Doing it twice puts things back, so redo is the same step.
+#[derive(Clone, Debug)]
+pub enum Undo {
+    /// Items that appear or disappear.
+    Flip(Vec<usize>),
+    /// Items as they were.
+    Swap(Vec<(usize, Item)>),
+    Frame(usize),
+    All(Box<Content>),
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Note {
+    pub id: Id,
     pub name: String,
     pub color: Rgba,
-    pub mastery: f32,
+    pub folder: Option<Id>,
+    pub starred: bool,
+    /// Seconds since 1970.
+    pub edited: u64,
+    pub made: u64,
+    pub tags: Vec<String>,
+    pub locked: bool,
+    pub trashed: Option<u64>,
+    pub template: Template,
+    pub tint: u8,
     pub demo: bool,
-    pub strokes: Vec<Stroke>,
+    pub pages: Vec<Page>,
+    pub items: Vec<Item>,
     pub questions: Vec<Question>,
-    pub done: Vec<Op>,
-    pub undone: Vec<Op>,
+    pub clips: Vec<Clip>,
+    #[serde(skip)]
+    pub done: Vec<Undo>,
+    #[serde(skip)]
+    pub undone: Vec<Undo>,
+    /// Goes up with every change.
+    #[serde(skip)]
+    pub rev: u32,
+    #[serde(skip)]
+    pub unsaved: bool,
 }
 
-const ROOM: f32 = 36.0;
-const GAP: f32 = 28.0;
+pub fn page_at(y: f32) -> usize {
+    ((y + PAGE_GAP / 2.0) / STRIDE).max(0.0) as usize
+}
+
+pub fn page_rect(i: usize) -> Rect {
+    rect(0.0, i as f32 * STRIDE, PAGE_W, PAGE_H)
+}
 
 impl Note {
+    pub fn blank(id: Id, name: &str, color: Rgba) -> Self {
+        Note { id, name: name.into(), color, pages: vec![Page::default()], ..Default::default() }
+    }
+    pub fn bottom(&self) -> f32 {
+        self.pages.len() as f32 * STRIDE - PAGE_GAP
+    }
     pub fn alive(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.questions.len()).filter(|&q| self.questions[q].alive)
+    }
+    pub fn live_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| i.alive)
     }
     /// 1-based number shown on the tab.
     pub fn number(&self, q: usize) -> usize {
@@ -130,8 +305,8 @@ impl Note {
     pub fn at(&self, x: f32, y: f32) -> Option<usize> {
         self.alive().find(|&q| self.questions[q].frame.has(x, y))
     }
-    pub fn in_question(&self, q: usize) -> impl Iterator<Item = &Stroke> {
-        self.strokes.iter().filter(move |s| s.alive && s.question == Some(q) && s.ink != Ink::Marker)
+    pub fn in_question(&self, q: usize) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(move |s| s.alive && s.question == Some(q) && s.is_writing())
     }
 
     /// Rows of handwriting, top to bottom. A fraction stays one row.
@@ -145,9 +320,8 @@ impl Note {
                 _ => lines.push(Line { top, bottom, state: State::Unread }),
             }
         }
-        let script = self.questions[q].script.as_ref();
+        let Some(script) = &self.questions[q].script else { return lines };
         for (i, l) in lines.iter_mut().enumerate() {
-            let Some(script) = script else { continue };
             let (mut count, mut wrong, mut known) = (0, false, true);
             for s in self.in_question(q).filter(|s| (l.top..=l.bottom).contains(&s.middle()[1])) {
                 count += 1;
@@ -186,30 +360,58 @@ impl Note {
         }
     }
 
-    fn record(&mut self, op: Op) {
-        self.done.push(op);
+    // ---- changes ----
+
+    pub fn record(&mut self, u: Undo) {
+        self.done.push(u);
         self.undone.clear();
     }
 
-    pub fn add(&mut self, mut s: Stroke) -> usize {
+    /// Puts an item on the page without an undo step.
+    pub fn place(&mut self, mut s: Item) -> usize {
         let [x, y] = s.middle();
-        s.question = self.at(x, y);
+        s.question = if s.is_writing() { self.at(x, y) } else { None };
         let (q, bottom) = (s.question, s.bounds.bottom());
-        self.strokes.push(s);
-        let id = self.strokes.len() - 1;
-        self.record(Op::Draw(id));
+        self.items.push(s);
         if let Some(q) = q {
             self.make_room(q, bottom + ROOM);
         }
+        self.cover();
+        self.items.len() - 1
+    }
+
+    pub fn add(&mut self, s: Item) -> usize {
+        let id = self.place(s);
+        self.record(Undo::Flip(vec![id]));
         id
     }
 
+    /// Enough pages for everything on them.
+    fn cover(&mut self) {
+        let items = self.live_items().map(|i| i.middle()[1]);
+        let low = self.alive().map(|q| self.questions[q].frame.bottom() - PAGE_GAP).chain(items).fold(0.0, f32::max);
+        while self.pages.len() <= page_at(low) {
+            self.pages.push(Page::default());
+        }
+    }
+
     /// Frames grow as you write towards the bottom, and push what is below.
+    /// On a printed page the print can't move, so a frame only grows into
+    /// free space and pushes nothing.
     fn make_room(&mut self, q: usize, bottom: f32) {
-        let f = &mut self.questions[q].frame;
+        let f = self.questions[q].frame;
         if f.bottom() >= bottom {
             return;
         }
+        let page = page_at(f.y);
+        if self.pages.get(page).is_some_and(|p| p.back.is_some()) {
+            let wide = |g: &Rect| g.x < f.right() && f.x < g.right();
+            let next = self.alive().map(|o| self.questions[o].frame).filter(|g| g.y >= f.bottom() && wide(g)).map(|g| g.y - 8.0);
+            let end = next.fold(page_rect(page).bottom() - 12.0, f32::min);
+            self.questions[q].frame.h = (bottom.min(end) - f.y).max(f.h);
+            return;
+        }
+        let f = &mut self.questions[q].frame;
         f.h = bottom - f.y;
         let f = *f;
         let below: Vec<usize> = self.alive().filter(|&o| o != q && self.questions[o].frame.y > f.y).collect();
@@ -218,24 +420,12 @@ impl Note {
             let dy = f.bottom() + GAP - g.y;
             if dy > 0.0 && g.x < f.right() && f.x < g.right() {
                 self.questions[o].frame.y += dy;
-                self.strokes.iter_mut().filter(|s| s.question == Some(o)).for_each(|s| s.shift(dy));
-                self.make_room_below(o);
+                self.items.iter_mut().filter(|s| s.question == Some(o)).for_each(|s| s.shift(0.0, dy));
+                let end = self.questions[o].frame.bottom();
+                self.questions[o].frame.h -= 1.0;
+                self.make_room(o, end);
             }
         }
-    }
-
-    fn make_room_below(&mut self, q: usize) {
-        let f = self.questions[q].frame;
-        self.questions[q].frame.h -= 1.0;
-        self.make_room(q, f.bottom());
-    }
-
-    pub fn erase(&mut self, ids: Vec<usize>) {
-        if ids.is_empty() {
-            return;
-        }
-        ids.iter().for_each(|&i| self.strokes[i].alive = false);
-        self.record(Op::Erase(ids));
     }
 
     /// Frames a question. Returns None if it would cover another one.
@@ -245,54 +435,157 @@ impl Note {
         }
         self.questions.push(Question { frame: r, alive: true, script: None });
         let q = self.questions.len() - 1;
-        self.adopt(q);
-        self.record(Op::Frame(q));
+        self.adopt();
+        self.cover();
+        self.record(Undo::Frame(q));
         Some(q)
+    }
+
+    /// Boxes questions found on a page, in the page's own units, leaving out
+    /// any that would cover a box already there. Makes no undo step.
+    pub fn box_found(&mut self, page: usize, found: &[Rect]) -> usize {
+        let top = page_rect(page).y;
+        let mut made = 0;
+        for r in found {
+            let r = rect(r.x, r.y + top, r.w, r.h);
+            if self.alive().any(|q| self.questions[q].frame.overlaps(&r)) {
+                continue;
+            }
+            self.questions.push(Question { frame: r, alive: true, script: None });
+            made += 1;
+        }
+        if made > 0 {
+            self.in_order();
+        }
+        made
+    }
+
+    /// Numbers questions in reading order: page by page, row by row, left to right.
+    /// Only safe inside an undo step that keeps everything.
+    fn in_order(&mut self) {
+        let mut by: Vec<usize> = (0..self.questions.len()).collect();
+        by.sort_by(|&a, &b| self.questions[a].frame.y.total_cmp(&self.questions[b].frame.y));
+        let mut row = (0, f32::MIN);
+        let mut keyed: Vec<(usize, f32, usize)> = by
+            .into_iter()
+            .map(|q| {
+                let f = self.questions[q].frame;
+                if f.y > row.1 + 40.0 {
+                    row = (row.0 + 1, f.y);
+                }
+                (row.0, f.x, q)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let old = std::mem::take(&mut self.questions);
+        self.questions = keyed.iter().map(|k| old[k.2].clone()).collect();
+        self.adopt();
+    }
+
+    /// Everything on the pages, to hand back to `changed_since` as one undo step.
+    pub fn keep(&self) -> Content {
+        Content { pages: self.pages.clone(), items: self.items.clone(), questions: self.questions.clone() }
+    }
+
+    pub fn changed_since(&mut self, old: Content) {
+        self.record(Undo::All(Box::new(old)));
+    }
+
+    /// Whether anything is written in a question yet. Says nothing about right or wrong.
+    pub fn answered(&self, q: usize) -> bool {
+        self.in_question(q).next().is_some()
     }
 
     pub fn unframe(&mut self, q: usize) {
         self.questions[q].alive = false;
-        self.release(q);
-        self.record(Op::Unframe(q));
+        self.adopt();
+        self.record(Undo::Frame(q));
     }
 
-    fn adopt(&mut self, q: usize) {
-        let f = self.questions[q].frame;
-        for s in self.strokes.iter_mut().filter(|s| s.question.is_none()) {
+    /// Works out again which question each stroke belongs to.
+    pub fn adopt(&mut self) {
+        let frames: Vec<(usize, Rect)> = self.alive().map(|q| (q, self.questions[q].frame)).collect();
+        for s in self.items.iter_mut() {
             let [x, y] = s.middle();
-            if f.has(x, y) {
-                s.question = Some(q);
-            }
+            s.question = if s.is_writing() { frames.iter().find(|(_, f)| f.has(x, y)).map(|f| f.0) } else { None };
         }
     }
 
-    fn release(&mut self, q: usize) {
-        self.strokes.iter_mut().filter(|s| s.question == Some(q)).for_each(|s| s.question = None);
-    }
-
-    fn apply(&mut self, op: &Op, forward: bool) {
-        match op {
-            Op::Draw(i) => self.strokes[*i].alive = forward,
-            Op::Erase(ids) => ids.iter().for_each(|&i| self.strokes[i].alive = !forward),
-            Op::Frame(q) | Op::Unframe(q) => {
-                let on = matches!(op, Op::Frame(_)) == forward;
-                self.questions[*q].alive = on;
-                if on { self.adopt(*q) } else { self.release(*q) }
+    fn toggle(&mut self, u: &mut Undo) {
+        match u {
+            Undo::Flip(ids) => ids.iter().for_each(|&i| self.items[i].alive ^= true),
+            Undo::Swap(old) => old.iter_mut().for_each(|(i, o)| std::mem::swap(&mut self.items[*i], o)),
+            Undo::Frame(q) => {
+                self.questions[*q].alive ^= true;
+                self.adopt();
+            }
+            Undo::All(c) => {
+                std::mem::swap(&mut self.pages, &mut c.pages);
+                std::mem::swap(&mut self.items, &mut c.items);
+                std::mem::swap(&mut self.questions, &mut c.questions);
             }
         }
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(op) = self.done.pop() else { return false };
-        self.apply(&op, false);
-        self.undone.push(op);
+        let Some(mut u) = self.done.pop() else { return false };
+        self.toggle(&mut u);
+        self.undone.push(u);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(op) = self.undone.pop() else { return false };
-        self.apply(&op, true);
-        self.done.push(op);
+        let Some(mut u) = self.undone.pop() else { return false };
+        self.toggle(&mut u);
+        self.done.push(u);
         true
+    }
+
+    /// Rebuilds the note from a new order of its pages. None is a blank page,
+    /// a page named twice is copied, and one left out is removed.
+    pub fn arrange(&mut self, order: &[Option<usize>]) {
+        let old = Content { pages: self.pages.clone(), items: self.items.clone(), questions: self.questions.clone() };
+        self.pages.clear();
+        self.items.clear();
+        self.questions.clear();
+        for (to, from) in order.iter().enumerate() {
+            let Some(from) = *from else {
+                self.pages.push(Page::default());
+                continue;
+            };
+            self.pages.push(old.pages[from].clone());
+            let dy = (to as f32 - from as f32) * STRIDE;
+            let mut moved = vec![None; old.questions.len()];
+            for (k, q) in old.questions.iter().enumerate().filter(|(_, q)| q.alive && page_at(q.frame.y) == from) {
+                let mut q = q.clone();
+                q.frame.y += dy;
+                moved[k] = Some(self.questions.len());
+                self.questions.push(q);
+            }
+            for i in old.items.iter().filter(|i| i.alive && page_at(i.middle()[1]) == from) {
+                let mut i = i.clone();
+                i.shift(0.0, dy);
+                i.question = i.question.and_then(|q| moved[q]);
+                self.items.push(i);
+            }
+        }
+        self.record(Undo::All(Box::new(old)));
+    }
+
+    /// Drops everything undo was holding, for saving.
+    pub fn tidy(&self) -> Note {
+        let mut n = self.clone();
+        n.items.retain(|i| i.alive);
+        n
+    }
+
+    /// Whether a search finds it. A locked note keeps what's in it to itself.
+    pub fn mentions(&self, word: &str) -> bool {
+        let word = word.trim().to_lowercase();
+        let has = |s: &str| s.to_lowercase().contains(&word);
+        if has(&self.name) || self.tags.iter().any(|t| format!("#{t}").contains(&word)) {
+            return true;
+        }
+        !self.locked && self.live_items().any(|i| matches!(&i.body, Body::Words { text, .. } if has(text)))
     }
 }

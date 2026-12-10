@@ -3,10 +3,12 @@
 - This repo is public. Never commit anyone's real handwriting, notes, names or
   emails, or any model weights, keys or APKs. Demo ink comes from `core/src/hand.rs`.
 - Written from scratch. Copy nothing from Samsung Notes or other closed apps.
-- The app lives in `core`. `android` and `desktop` only pass in pointers and a
-  surface; keep behaviour out of them.
+- The app lives in `core`. `android` and `desktop` only pass in pointers, keys,
+  files and a surface; keep behaviour out of them.
 - Never show a line as right or wrong without a checker's answer. Unsure is grey.
 - An idle app draws nothing: `App::wake` must return `None` once things settle.
-- Green and red mean right and wrong. Nothing else uses them.
+- In the app's own controls, green and red mean right and wrong. Pens can be any
+  colour.
+- Never lose a note. A file that won't open is set aside, not overwritten.
 - Test behaviour in `core/tests/app.rs`. To see a change, run
   `cargo run --release -- out/` and look at the pictures.
