@@ -21,7 +21,8 @@ A fast handwritten notes app for Android tablets.
 
 Notes save themselves on the tablet. Nothing is sent anywhere.
 
-The tools slide away while you write and come back when you stop.
+The tools slide away while you write and come back when you stop. Box your
+questions and tap a number to work on one at a time.
 
 ## Not yet
 

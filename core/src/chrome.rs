@@ -1,6 +1,6 @@
 //! Everything around the page: tools, header, menus, dialogs.
 use crate::app::*;
-use crate::draw::{rect, Face, Layer, Rect};
+use crate::draw::{rect, Face, Layer, Rect, EDGE};
 use crate::icons::*;
 use crate::model::{page_at, Body, Nib, Point, State, Template};
 use crate::paper::{ribbon, rule, state_color};
@@ -10,6 +10,8 @@ use crate::theme::*;
 use crate::tools::Live;
 
 const CELL: f32 = 52.0;
+/// How much of the bar the pen colours take up.
+const DOTS: f32 = 4.0 * 38.0;
 
 struct Row {
     icon: Icon,
@@ -50,6 +52,7 @@ impl App {
                 self.draw_pages(id, chrome);
             }
             self.draw_head(id, chrome);
+            self.draw_stepper(id, chrome);
         }
         if !on && self.recording.is_some() {
             self.scene.ui.round(rect(self.w - 34.0, 20.0, 14.0, 14.0), 7.0, 0.0, BAD, BAD);
@@ -69,10 +72,22 @@ impl App {
         if self.two_rows() && !self.reading { HEAD + 56.0 } else { HEAD }
     }
 
-    /// Where the bar's `i`th tool goes. Undo and redo are the last two.
+    /// Whether there's room for pen colours in the bar.
+    fn colors(&self) -> bool {
+        self.w >= 1180.0
+    }
+
+    /// Where the bar's `i`th tool goes. Undo and redo are the last two, after
+    /// the colours if there are any.
     fn spot(&self, i: usize) -> Rect {
-        let cell = ((self.w - 28.0) / 9.0).min(CELL);
-        let x = (self.w - 9.0 * cell - 12.0) / 2.0 + i as f32 * cell + if i > 6 { 12.0 } else { 0.0 };
+        let (cell, gap) = if self.colors() { (46.0, 24.0 + DOTS) } else { (((self.w - 28.0) / 9.0).min(CELL), 12.0) };
+        let wide = 9.0 * cell + gap;
+        let mut x = (self.w - wide) / 2.0;
+        if !self.two_rows() {
+            // Leave room for the questions.
+            x = x.min(self.w - 348.0 - wide);
+        }
+        let x = x + i as f32 * cell + if i > 6 { gap } else { 0.0 };
         rect(x, if self.two_rows() { HEAD } else { 6.0 }, cell, CELL)
     }
 
@@ -96,11 +111,11 @@ impl App {
             let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
             let l = &mut self.scene.ui;
             if self.tool == tool {
-                l.round(rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 14.0, 0.0, TINT, TINT);
+                l.chosen(rect(cx - 21.0, cy - 21.0, 42.0, 42.0), 12.0);
             }
             icon(l, glyph, cx, cy - if color.is_some() { 3.0 } else { 0.0 }, 1.05, INK);
             if let Some(color) = color {
-                l.round(rect(cx - 11.0, cy + 12.0, 22.0, 5.0), 2.5, 0.0, color, color);
+                l.round(rect(cx - 11.0, cy + 11.0, 22.0, 6.0), 3.0, 1.0, color, INK);
             }
             spots.push((c, Hit::Tool(tool)));
         }
@@ -108,6 +123,23 @@ impl App {
             let c = self.spot(i);
             icon(&mut self.scene.ui, glyph, c.x + c.w / 2.0, c.y + y + c.h / 2.0, 1.05, if on { INK } else { IDLE });
             spots.push((c, hit));
+        }
+        if !self.colors() {
+            return;
+        }
+        // A few colours to write with.
+        let marker = self.tool == Tool::Marker;
+        let now = if marker { kit.marker } else { kit.color };
+        let all: &[Rgba] = if marker { &MARKERS } else { &PALETTE };
+        let mut quick = if marker { [0, 1, 2, 3] } else { [0, 4, 6, 10] };
+        if let Some(k) = all.iter().position(|&c| c == now).filter(|k| !quick.contains(k)) {
+            quick[3] = k;
+        }
+        let x = self.spot(6).right() + 12.0;
+        for (i, k) in quick.into_iter().enumerate() {
+            let c = rect(x + i as f32 * 38.0, y + 8.0, 38.0, 48.0);
+            self.swatch(c, all[k], all[k] == now);
+            spots.push((c, if marker { Hit::Marker(k as u8) } else { Hit::Color(k as u8) }));
         }
     }
 
@@ -119,7 +151,7 @@ impl App {
         let (tools, tools_end) = (self.spot(0).x, self.spot(8).right());
         let l = &mut self.scene.ui;
         l.fill(rect(0.0, y, w, high), BASE);
-        l.fill(rect(0.0, y + high - 1.0, w, 1.0), LINE);
+        l.fill(rect(0.0, y + high - EDGE, w, EDGE), INK);
         icon(l, BACK, 34.0, y + HEAD / 2.0, 1.05, INK);
         let mut spots = vec![(rect(8.0, 6.0, CELL, CELL), Hit::Home)];
         if !self.reading {
@@ -142,7 +174,7 @@ impl App {
             x -= 50.0;
             let b = rect(x, y + 8.0, 48.0, 48.0);
             if on {
-                l.round(b.grow(-2.0), 14.0, 0.0, TINT, TINT);
+                l.chosen(b.grow(-3.0), 12.0);
             }
             icon(l, glyph, b.x + 24.0, b.y + 24.0, 1.05, INK);
             spots.push((b, hit));
@@ -158,8 +190,9 @@ impl App {
             let b = rect(x - 8.0 - (qs.len() - k) as f32 * 42.0, y + 15.0, 34.0, 34.0);
             let here = self.focus == Some(*q);
             let c = if *read && *state != State::Unread { state_color(*state) } else { IDLE };
-            l.round(b, 17.0, 2.0, if here { c } else { PAPER }, c);
-            l.text_mid(t, Face::SemiBold, 15.0, b.x + 17.0, b.y + 22.0, if here { PAPER } else { INK }, &(k + 1).to_string());
+            l.round(b, 9.0, EDGE, if here { LIME } else { PAPER }, INK);
+            l.round(rect(b.x + 6.0, b.bottom() - 9.0, 22.0, 4.0), 2.0, 0.0, c, c);
+            l.text_mid(t, Face::SemiBold, 15.0, b.x + 17.0, b.y + 20.0, INK, &(k + 1).to_string());
             spots.push((b.grow(4.0), Hit::Question(*q)));
             end = end.min(b.x);
         }
@@ -177,11 +210,36 @@ impl App {
         if let Some((_, since)) = self.recording {
             let b = rect(w / 2.0 - 76.0, y + high + 12.0, 152.0, 48.0);
             let l = &mut self.scene.ui;
-            l.raised(b, 24.0, PAPER);
+            l.raised(b, 14.0, PAPER);
             l.round(rect(b.x + 20.0, b.y + 18.0, 12.0, 12.0), 6.0, 0.0, BAD, BAD);
             l.text(&mut self.scene.text, Face::Regular, 18.0, b.x + 44.0, b.y + 30.0, INK, &store::length((self.now - since) as u32));
             icon(l, STOP, b.right() - 28.0, b.y + 24.0, 0.8, INK);
             self.hit(b, Hit::StopRecording);
+        }
+    }
+
+    /// Steps through the questions while one fills the screen.
+    fn draw_stepper(&mut self, id: usize, chrome: f32) {
+        let Some(q) = self.focus else { return };
+        let note = &self.notes[id];
+        let all: Vec<usize> = note.alive().collect();
+        let Some(k) = all.iter().position(|&o| o == q) else { return };
+        let c = state_color(note.state(q));
+        let b = rect((self.w - 296.0) / 2.0, self.h - 76.0 * chrome, 296.0, 56.0);
+        let l = &mut self.scene.ui;
+        l.raised(b, 16.0, PAPER);
+        l.round(rect(b.x + 76.0, b.y + 22.0, 12.0, 12.0), 3.0, 0.0, c, c);
+        l.text_mid(&mut self.scene.text, Face::SemiBold, 18.0, b.x + 126.0, b.y + 35.0, INK, &format!("{} of {}", k + 1, all.len()));
+        let step = |d: usize| all.get(k.wrapping_add(d)).copied();
+        let (prev, next) = (step(usize::MAX), step(1));
+        l.fill(rect(b.x + 236.0, b.y + 16.0, 1.0, 24.0), LINE);
+        self.hit(b, Hit::Chrome);
+        for (x, glyph, to) in [(4.0, PREV, prev), (172.0, NEXT, next), (240.0, CLOSE, Some(q))] {
+            let c = rect(b.x + x, b.y + 2.0, 52.0, 52.0);
+            icon(&mut self.scene.ui, glyph, c.x + 26.0, c.y + 26.0, 0.85, if to.is_some() { INK } else { IDLE });
+            if let Some(to) = to {
+                self.hit(c, Hit::Question(to));
+            }
         }
     }
 
@@ -195,30 +253,30 @@ impl App {
         self.panel_tall = top + 24.0 + count as f32 * step + 80.0;
         let all = rect(x, top, PANEL, self.h - top);
         let l = &mut self.scene.ui;
-        l.shadow(all, 0.0, 18.0, alpha(INK, 0.12));
         l.fill(all, BASE);
+        l.fill(rect(x, top, EDGE, all.h), INK);
         self.hit(all, Hit::Chrome);
         for p in 0..count {
             let r = rect(x + 26.0, top + 24.0 + p as f32 * step - self.panel_y, w, h);
             if r.y > self.h || r.bottom() + 40.0 < top {
                 continue;
             }
-            self.mini(id, p, r, true);
             let on = p == here;
-            let l = &mut self.scene.ui;
-            l.crop(r, 10.0, BASE, LINE);
             if on {
-                l.round(r.grow(2.0), 12.0, 2.5, alpha(COBALT, 0.0), COBALT);
+                self.scene.ui.block(r, 8.0);
             }
+            self.mini(id, p, r, true);
+            let l = &mut self.scene.ui;
+            l.crop(r, 8.0, BASE, INK, on);
             let face = if on { Face::SemiBold } else { Face::Regular };
-            l.text_mid(&mut self.scene.text, face, 15.0, r.x + w / 2.0, r.bottom() + 26.0, if on { COBALT } else { SOFT }, &(p + 1).to_string());
-            icon(l, MORE, r.right() - 14.0, r.bottom() + 21.0, 0.75, SOFT);
+            l.text_mid(&mut self.scene.text, face, 15.0, r.x + w / 2.0, r.bottom() + 28.0, if on { INK } else { SOFT }, &(p + 1).to_string());
+            icon(l, MORE, r.right() - 14.0, r.bottom() + 23.0, 0.75, SOFT);
             self.hit(r.grow(4.0), Hit::GoPage(p));
             self.hit(rect(r.right() - 40.0, r.bottom() + 2.0, 52.0, 40.0), Hit::Menu(Menu::Page(p)));
         }
         let b = rect(x + 26.0, top + 24.0 + count as f32 * step - self.panel_y, w, 48.0);
         let l = &mut self.scene.ui;
-        l.round(b, 24.0, 0.0, TINT, TINT);
+        l.round(b, 14.0, EDGE, PAPER, INK);
         l.text_mid(&mut self.scene.text, Face::SemiBold, 16.0, b.x + w / 2.0, b.y + 30.0, INK, "Add page");
         self.hit(b, Hit::AddPage);
     }
@@ -244,7 +302,7 @@ impl App {
             y = (b.bottom() + 20.0).min(self.h - CELL - 16.0);
         }
         let bar = rect((b.x + b.w / 2.0 - w / 2.0).clamp(12.0, (self.w - w - 12.0).max(12.0)), y, w, CELL);
-        l.raised(bar, CELL / 2.0, PAPER);
+        l.raised(bar, 14.0, PAPER);
         for (i, (glyph, hit)) in tools.into_iter().enumerate() {
             let c = rect(bar.x + 6.0 + i as f32 * CELL, bar.y, CELL, CELL);
             icon(&mut self.scene.ui, glyph, c.x + CELL / 2.0, c.y + CELL / 2.0, 0.9, INK);
@@ -256,9 +314,10 @@ impl App {
 
     /// The box a menu sits in, kept on screen.
     fn popup(&mut self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        let r = rect(x.clamp(8.0, (self.w - w - 12.0).max(8.0)).round(), y.clamp(8.0, (self.h - h - 16.0).max(8.0)).round(), w, h);
+        let y = y.clamp(8.0, (self.h - h - 16.0).max(8.0)).round() - 12.0 * (1.0 - self.pop.now(self.now));
+        let r = rect(x.clamp(8.0, (self.w - w - 12.0).max(8.0)).round(), y, w, h);
         let l = &mut self.scene.ui;
-        l.raised(r, 22.0, PAPER);
+        l.raised(r, 16.0, PAPER);
         self.hit(r.grow(8.0), Hit::Chrome);
         r
     }
@@ -270,11 +329,13 @@ impl App {
         for (i, r) in rows.into_iter().enumerate() {
             let c = rect(b.x + 6.0, b.y + 8.0 + i as f32 * H, b.w - 12.0, H);
             let l = &mut self.scene.ui;
-            icon(l, r.icon, c.x + 28.0, c.y + H / 2.0, 0.9, r.color.unwrap_or(INK));
-            let ink = if r.on { COBALT } else { INK };
-            l.text(&mut self.scene.text, Face::Regular, 17.0, c.x + 56.0, c.y + 31.0, ink, &r.label);
             if r.on {
-                icon(l, CHECK, c.right() - 24.0, c.y + H / 2.0, 0.75, COBALT);
+                l.round(rect(c.x + 2.0, c.y + 2.0, c.w - 4.0, H - 4.0), 10.0, 0.0, LIME, LIME);
+            }
+            icon(l, r.icon, c.x + 28.0, c.y + H / 2.0, 0.9, r.color.unwrap_or(INK));
+            l.text(&mut self.scene.text, Face::Regular, 17.0, c.x + 56.0, c.y + 31.0, INK, &r.label);
+            if r.on {
+                icon(l, CHECK, c.right() - 24.0, c.y + H / 2.0, 0.75, INK);
             }
             self.hit(c, r.hit);
         }
@@ -283,12 +344,12 @@ impl App {
     /// A track with one choice picked.
     fn choices(&mut self, r: Rect, names: &[(&str, Hit, bool)]) {
         let w = r.w / names.len() as f32;
-        self.scene.ui.round(r, r.h / 2.0, 0.0, BASE, BASE);
+        self.scene.ui.round(r, 12.0, EDGE, PAPER, INK);
         for (i, (name, hit, on)) in names.iter().enumerate() {
             let c = rect(r.x + i as f32 * w, r.y, w, r.h);
             let l = &mut self.scene.ui;
             if *on {
-                l.round(c.grow(-3.0), r.h / 2.0 - 3.0, 0.0, TINT, TINT);
+                l.chosen(c, 12.0);
             }
             let (face, ink) = if *on { (Face::SemiBold, INK) } else { (Face::Regular, SOFT) };
             l.text_mid(&mut self.scene.text, face, 15.0, c.x + w / 2.0, c.y + r.h / 2.0 + 5.0, ink, name);
@@ -304,7 +365,8 @@ impl App {
             let (cx, cy) = (c.x + w / 2.0, c.y + r.h / 2.0);
             let l = &mut self.scene.ui;
             if i == on {
-                l.round(rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 22.0, 0.0, TINT, TINT);
+                // Some of these colours would vanish on lime.
+                l.round(rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 12.0, EDGE, BASE, INK);
             }
             l.round(rect(cx - s, cy - s, 2.0 * s, 2.0 * s), *s, 1.0, color, if color == PAPER { IDLE } else { color });
             self.hit(c, hit(i as u8));
@@ -317,10 +379,10 @@ impl App {
         let round = |k: f32| rect(cx - k, cy - k, 2.0 * k, 2.0 * k);
         let l = &mut self.scene.ui;
         if on {
-            l.round(round(19.0), 19.0, 2.5, PAPER, COBALT);
+            l.round(round(17.5), 17.5, 2.0, PAPER, INK);
         }
-        let k = if on { 13.5 } else { 15.0 };
-        l.round(round(k), k, 1.0, c, mix(c, INK, 0.12));
+        let k = if on { 12.5 } else { 14.0 };
+        l.round(round(k), k, 1.0, c, mix(c, INK, 0.3));
     }
 
     fn palette(&mut self, x: f32, y: f32, on: Rgba) {
@@ -356,10 +418,10 @@ impl App {
                     let c = rect(b.x + 8.0 + i as f32 * w, b.y + 4.0, w, 92.0);
                     let l = &mut self.scene.ui;
                     if kit.nib == nib {
-                        l.round(c.grow(-6.0), 16.0, 0.0, TINT, TINT);
+                        l.chosen(rect(c.x + 4.0, c.y + 4.0, w - 8.0, 82.0), 12.0);
                     }
                     sample(l, nib, 1.9, rect(c.x + 14.0, c.y + 10.0, w - 28.0, 50.0), INK);
-                    l.text_mid(&mut self.scene.text, Face::Regular, 14.0, c.x + w / 2.0, c.y + 80.0, INK, name);
+                    l.text_mid(&mut self.scene.text, Face::Regular, 14.0, c.x + w / 2.0, c.y + 76.0, INK, name);
                     self.hit(c, Hit::Nib(nib));
                 }
                 self.divider(b, b.y + 94.0);
@@ -408,10 +470,10 @@ impl App {
                     let c = rect(b.x + 8.0 + (i % 3) as f32 * w, b.y + 2.0 + (i / 3) as f32 * 89.0, w, 89.0);
                     let l = &mut self.scene.ui;
                     if kit.shape == s {
-                        l.round(c.grow(-5.0), 16.0, 0.0, TINT, TINT);
+                        l.chosen(c.grow(-5.0), 12.0);
                     }
-                    icon(l, glyph, c.x + w / 2.0, c.y + 34.0, 1.3, INK);
-                    l.text_mid(&mut self.scene.text, Face::Regular, 15.0, c.x + w / 2.0, c.y + 76.0, INK, name);
+                    icon(l, glyph, c.x + w / 2.0, c.y + 35.0, 1.3, INK);
+                    l.text_mid(&mut self.scene.text, Face::Regular, 15.0, c.x + w / 2.0, c.y + 73.0, INK, name);
                     self.hit(c, Hit::Shape(s));
                 }
             }
@@ -423,7 +485,7 @@ impl App {
                     let c = rect(b.x + 16.0 + i as f32 * w, b.y + 14.0, w, 56.0);
                     let l = &mut self.scene.ui;
                     if kit.words as usize == i {
-                        l.round(c.grow(-3.0), 14.0, 0.0, TINT, TINT);
+                        l.chosen(c.grow(-3.0), 12.0);
                     }
                     l.text_mid(&mut self.scene.text, Face::Regular, s, c.x + w / 2.0, c.y + 28.0 + s * 0.35, INK, "A");
                     self.hit(c, Hit::Words(i as u8));
@@ -431,7 +493,7 @@ impl App {
                 let c = rect(b.x + 16.0 + 4.0 * w, b.y + 14.0, w, 56.0);
                 let l = &mut self.scene.ui;
                 if kit.bold {
-                    l.round(c.grow(-3.0), 14.0, 0.0, TINT, TINT);
+                    l.chosen(c.grow(-3.0), 12.0);
                 }
                 l.text_mid(&mut self.scene.text, Face::SemiBold, 24.0, c.x + w / 2.0, c.y + 36.0, INK, "B");
                 self.hit(c, Hit::Bold);
@@ -452,14 +514,14 @@ impl App {
                 for (k, (t, name)) in names.into_iter().enumerate() {
                     let c = rect(b.x + 16.0 + k as f32 * w, b.y + 14.0, w, 108.0);
                     let l = &mut self.scene.ui;
-                    let r = rect(c.x + 5.0, c.y + 4.0, w - 10.0, 74.0);
+                    if t == template {
+                        l.chosen(c, 12.0);
+                    }
+                    let r = rect(c.x + 8.0, c.y + 8.0, w - 16.0, 70.0);
                     let paper = TINTS[tint as usize % TINTS.len()];
                     l.fill(r, paper);
                     rule(l, r.grow(-3.0), t, 0.4, paper);
-                    l.crop(r, 10.0, PAPER, LINE);
-                    if t == template {
-                        l.round(r.grow(2.0), 12.0, 2.5, alpha(COBALT, 0.0), COBALT);
-                    }
+                    l.crop(r, 8.0, if t == template { LIME } else { PAPER }, INK, false);
                     l.text_mid(&mut self.scene.text, if t == template { Face::SemiBold } else { Face::Regular }, 15.0, c.x + w / 2.0, c.y + 100.0, INK, name);
                     self.hit(c, Hit::Template(t));
                 }
@@ -517,7 +579,7 @@ impl App {
                     let on = self.playing == Some(k);
                     let l = &mut self.scene.ui;
                     if on {
-                        l.round(r, 16.0, 0.0, TINT, TINT);
+                        l.chosen(r.grow(-2.0), 12.0);
                     }
                     icon(l, if on { STOP } else { PLAY }, r.x + 28.0, r.y + 26.0, 0.85, INK);
                     let t = &mut self.scene.text;
@@ -565,13 +627,16 @@ impl App {
             Menu::Folder(i) => self.rows(vec![row(RENAME, "Rename", Hit::RenameFolder(i)), row(TRASH, "Remove folder", Hit::DropFolder(i))], mx, my + 8.0),
             Menu::Sort => {
                 let (name, view) = (self.shelf.by_name, self.shelf.view);
-                let v = vec![
+                let mut v = vec![
                     Row { on: !name, ..row(SORT, "Newest first", Hit::SortBy(false)) },
                     Row { on: name, ..row(WORDS, "By name", Hit::SortBy(true)) },
                     Row { on: view == View::Grid, ..row(GRID, "Grid", Hit::Look(View::Grid)) },
                     Row { on: view == View::List, ..row(LIST, "List", Hit::Look(View::List)) },
                     Row { on: view == View::Blocks, ..row(CUBE, "Blocks", Hit::Look(View::Blocks)) },
                 ];
+                if self.switches() {
+                    v.truncate(2);
+                }
                 self.rows(v, self.w, HEAD);
             }
             Menu::Bin => self.rows(vec![row(TRASH, "Empty Trash", Hit::EmptyTrash)], self.w, HEAD),
@@ -619,10 +684,12 @@ impl App {
         let end = l.text(t, Face::Regular, 19.0, field.x + 2.0, field.y + 30.0, INK, shown);
         l.fill(rect(end + 1.0, field.y + 12.0, 2.0, 24.0), COBALT);
         let (y, half) = (b.bottom() - 66.0, b.w / 2.0);
-        l.fill(rect(b.x + half, y + 20.0, 1.0, 18.0), LINE);
         for (x, name, hit) in [(b.x, "Cancel", Hit::Dismiss), (b.x + half, "Save", Hit::Save)] {
-            let c = rect(x + 12.0, y + 4.0, half - 24.0, 50.0);
-            self.scene.ui.text_mid(&mut self.scene.text, Face::SemiBold, 17.0, c.x + c.w / 2.0, c.y + 31.0, INK, name);
+            let c = rect(x + 12.0, y + 6.0, half - 24.0, 46.0);
+            if hit == Hit::Save {
+                self.scene.ui.chosen(c, 12.0);
+            }
+            self.scene.ui.text_mid(&mut self.scene.text, Face::SemiBold, 17.0, c.x + c.w / 2.0, c.y + 29.0, INK, name);
             self.hit(c, hit);
         }
     }
@@ -631,9 +698,10 @@ impl App {
         let Some((s, _)) = &self.toast else { return };
         let t = &mut self.scene.text;
         let w = t.width(Face::Regular, 16.0, s) + 48.0;
-        let r = rect((self.w - w) / 2.0, self.h - 92.0, w, 48.0);
-        let c = rgb(0x3a3f44);
-        self.scene.ui.round(r, 24.0, 0.0, c, c);
+        // Above anything else floating down there.
+        let up = if self.focus.is_some() || self.picked.is_some() { 72.0 } else { 0.0 };
+        let r = rect((self.w - w) / 2.0, self.h - 92.0 - up, w, 48.0);
+        self.scene.ui.round(r, 14.0, 0.0, INK, INK);
         self.scene.ui.text_mid(t, Face::Regular, 16.0, self.w / 2.0, r.y + 30.0, PAPER, s);
     }
 }

@@ -6,15 +6,14 @@ pub const fn rgb(h: u32) -> Rgba {
 
 pub const PAPER: Rgba = rgb(0xffffff);
 /// Behind everything that isn't paper.
-pub const BASE: Rgba = rgb(0xf4f5f7);
-pub const DESK: Rgba = rgb(0xe8eaed);
+pub const BASE: Rgba = rgb(0xf4f6f3);
+pub const DESK: Rgba = rgb(0xe6eae5);
 pub const INK: Rgba = rgb(0x0a0e0c);
-pub const LINE: Rgba = rgb(0xe2e5e9);
-pub const SOFT: Rgba = rgb(0x6a7179);
+pub const LINE: Rgba = rgb(0xdbe1da);
+pub const SOFT: Rgba = rgb(0x5f6a64);
+/// Whatever is chosen, or done.
 pub const LIME: Rgba = rgb(0xc6f135);
 pub const COBALT: Rgba = rgb(0x2f6fff);
-/// Behind whatever is chosen.
-pub const TINT: Rgba = rgb(0xdfe8fd);
 pub const VIOLET: Rgba = rgb(0xa45bff);
 pub const MINT: Rgba = rgb(0x17d69e);
 pub const AMBER: Rgba = rgb(0xffc81f);
@@ -22,7 +21,7 @@ pub const PINK: Rgba = rgb(0xff5fa2);
 pub const OK: Rgba = rgb(0x0b8f63);
 pub const BAD: Rgba = rgb(0xc2261c);
 pub const PLUM: Rgba = rgb(0x8b3fa8);
-pub const IDLE: Rgba = rgb(0xadb4bb);
+pub const IDLE: Rgba = rgb(0xa9b3ad);
 pub const NIGHT: Rgba = rgb(0x15191b);
 
 /// Pen colours, six to a row.

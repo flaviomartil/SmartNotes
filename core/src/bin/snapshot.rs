@@ -136,7 +136,9 @@ fn film(out: &Path) {
             (0..=24).map(|i| i as f32 / 24.0 * 6.3 - 1.6).map(|a| [x + a.cos() * (r + (a * 3.0).sin() * 4.0), y + a.sin() * r]).collect()
         },
     );
-    f.wait(1.2);
+    f.wait(1.0);
+    f.tap(Hit::Look(View::Blocks), 1.6);
+    f.tap(Hit::Look(View::Grid), 0.7);
     f.tap(Hit::New, 0.8);
     f.write("water cycle", 150.0, 180.0, 62.0);
     f.app.tap(Hit::Tool(Tool::Marker));
@@ -176,7 +178,12 @@ fn film(out: &Path) {
     f.tap(Hit::Menu(Menu::Style), 0.7);
     f.tap(Hit::Tint(4), 0.4);
     f.tap(Hit::Template(Template::Grid), 0.8);
-    f.tap(Hit::Home, 2.0);
+    f.tap(Hit::Home, 1.0);
+    f.tap(Hit::Card(0), 0.9);
+    f.tap(Hit::Question(0), 1.2);
+    f.tap(Hit::Question(1), 1.2);
+    f.tap(Hit::Question(1), 0.8);
+    f.tap(Hit::Home, 1.2);
 }
 
 /// Draws with the pen through these points, in screen units.

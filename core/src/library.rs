@@ -1,6 +1,6 @@
 //! The library: a drawer of folders on the left, notes on the right.
 use crate::app::*;
-use crate::draw::{rect, Camera, Face, Rect};
+use crate::draw::{rect, Camera, Face, Rect, EDGE};
 use crate::icons::*;
 use crate::store::{self, View};
 use crate::theme::*;
@@ -48,9 +48,9 @@ impl App {
         } else if self.section != Section::Trash {
             let b = rect(self.w - 100.0, self.h - 100.0, 64.0, 64.0);
             let l = &mut self.scene.ui;
-            l.shadow(rect(b.x, b.y + 5.0, b.w, b.h), 32.0, 18.0, alpha(INK, 0.28));
-            l.round(b, 32.0, 0.0, COBALT, COBALT);
-            icon(l, PLUS, b.x + 32.0, b.y + 32.0, 1.1, PAPER);
+            l.block(b, 18.0);
+            l.round(b, 18.0, 0.0, INK, INK);
+            icon(l, PLUS, b.x + 32.0, b.y + 32.0, 1.2, LIME);
             self.hit(b, Hit::New);
         }
         if over {
@@ -64,6 +64,11 @@ impl App {
         if wide > 1.0 {
             self.draw_side(wide);
         }
+    }
+
+    /// Whether there's room for the view switch in the bar.
+    pub(crate) fn switches(&self) -> bool {
+        self.w >= 700.0 && self.section != Section::Trash
     }
 
     fn draw_empty(&mut self, area: Rect) {
@@ -99,6 +104,7 @@ impl App {
             l.shadow(rect(0.0, 0.0, w, h), 0.0, 24.0, alpha(INK, 0.2));
         }
         l.fill(rect(0.0, 0.0, w, h), BASE);
+        l.fill(rect(w - EDGE, 0.0, EDGE, h), INK);
         icon(l, LIST, 36.0, HEAD / 2.0, 1.0, INK);
         self.hit(rect(0.0, 0.0, w, h), Hit::Chrome);
         self.hit(rect(12.0, 8.0, 48.0, 48.0), Hit::Drawer);
@@ -116,7 +122,7 @@ impl App {
             let on = self.section == section;
             let l = &mut self.scene.ui;
             if on {
-                l.round(c, 24.0, 0.0, TINT, TINT);
+                l.chosen(c, 14.0);
             }
             icon(l, glyph, 36.0, y + H / 2.0, 0.95, color);
             if names {
@@ -126,7 +132,7 @@ impl App {
                 l.text(t, face, 17.0, 68.0, y + 32.0, INK, &name);
                 let n = n.to_string();
                 let nw = t.width(Face::Regular, 15.0, &n);
-                l.text(t, Face::Regular, 15.0, w - 30.0 - nw, y + 31.0, SOFT, &n);
+                l.text(t, face, 15.0, w - 30.0 - nw, y + 31.0, if on { INK } else { SOFT }, &n);
             }
             self.hit(c, Hit::Section(section));
             y += H;
@@ -154,11 +160,12 @@ impl App {
             (_, Section::Trash) => ("Trash".into(), Some(count)),
             (_, Section::Folder(f)) => (self.shelf.folders.iter().find(|o| o.id == f).map_or(String::new(), |f| f.name.clone()), Some(count)),
         };
+        let switches = self.switches();
         let t = &mut self.scene.text;
         let cx = (left + w) / 2.0;
         let gone = (self.scroll_y / 60.0).clamp(0.0, 1.0);
         let l = &mut self.scene.mid;
-        l.text_mid(t, Face::Regular, 38.0, cx, 112.0 - self.scroll_y, INK, &title);
+        l.text_mid(t, Face::SemiBold, 38.0, cx, 112.0 - self.scroll_y, INK, &title);
         if let Some(n) = sub {
             let s = if n == 1 { "1 note".into() } else { format!("{n} notes") };
             l.text_mid(t, Face::Regular, 15.0, cx, 138.0 - self.scroll_y, SOFT, &s);
@@ -178,7 +185,7 @@ impl App {
             x += 56.0;
         } else if searching {
             let b = rect(x, 8.0, w - x - 16.0, 48.0);
-            l.round(b, 24.0, 0.0, PAPER, PAPER);
+            l.round(b, 14.0, EDGE, PAPER, INK);
             icon(l, SEARCH, b.x + 26.0, b.y + 24.0, 0.85, SOFT);
             let (s, c) = if self.search.is_empty() { ("Search notes", IDLE) } else { (self.search.as_str(), INK) };
             let s = t.fit(Face::Regular, 18.0, s, b.w - 110.0);
@@ -201,6 +208,19 @@ impl App {
                 icon(l, glyph, at + 24.0, HEAD / 2.0, 0.95, INK);
                 spots.push((rect(at, 8.0, 48.0, 48.0), hit));
             }
+            if switches {
+                let all = [(GRID, View::Grid), (LIST, View::List), (CUBE, View::Blocks)];
+                let b = rect(at - 156.0, 11.0, 144.0, 42.0);
+                l.round(b, 14.0, EDGE, PAPER, INK);
+                for (i, (glyph, view)) in all.into_iter().enumerate() {
+                    let c = rect(b.x + i as f32 * 48.0, b.y, 48.0, b.h);
+                    if self.shelf.view == view {
+                        l.chosen(c, 14.0);
+                    }
+                    icon(l, glyph, c.x + 24.0, c.y + 21.0, 0.8, INK);
+                    spots.push((c, Hit::Look(view)));
+                }
+            }
         }
         if !searching {
             l.text(t, Face::SemiBold, 20.0, x + 12.0, HEAD / 2.0 + 7.0, alpha(INK, gone), &title);
@@ -214,7 +234,7 @@ impl App {
     /// What can be done with the picked notes.
     fn draw_actions(&mut self, left: f32) {
         let bar = rect(left + (self.w - left - 360.0) / 2.0, self.h - 92.0, 360.0, 72.0);
-        self.scene.ui.raised(bar, 24.0, PAPER);
+        self.scene.ui.raised(bar, 18.0, PAPER);
         self.hit(bar, Hit::Chrome);
         let all = [(STAR, "Favorite", Hit::StarPicked), (FOLDER, "Move", Hit::MovePicked), (TRASH, "Delete", Hit::TrashPicked)];
         for (i, (glyph, name, hit)) in all.into_iter().enumerate() {
@@ -231,9 +251,9 @@ impl App {
         let Some(p) = &self.picked else { return };
         let on = p.contains(&i);
         let l = &mut self.scene.mid;
-        l.round(rect(x, y, 28.0, 28.0), 14.0, 2.0, if on { COBALT } else { alpha(PAPER, 0.8) }, if on { COBALT } else { IDLE });
+        l.round(rect(x, y, 28.0, 28.0), 8.0, EDGE, if on { LIME } else { PAPER }, if on { INK } else { SOFT });
         if on {
-            icon(l, CHECK, x + 14.0, y + 14.0, 0.65, PAPER);
+            icon(l, CHECK, x + 14.0, y + 14.0, 0.65, INK);
         }
     }
 
@@ -247,7 +267,7 @@ impl App {
     }
 
     fn draw_grid(&mut self, shown: &[usize], area: Rect) {
-        const GAP: f32 = 24.0;
+        const GAP: f32 = 28.0;
         let pad = 28.0;
         let cols = (((area.w - 2.0 * pad + GAP) / (176.0 + GAP)) as usize).max(2);
         let w = ((area.w - 2.0 * pad + GAP) / cols as f32 - GAP).floor();
@@ -260,24 +280,28 @@ impl App {
             if c.y > self.h || c.bottom() < 0.0 {
                 continue;
             }
-            let r = rect(c.x, c.y, w, thumb);
+            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
+            let popped = picked || matches!(self.pressed, Some((_, Hit::Card(k), ..)) if k == i);
+            let up = if popped { 3.0 } else { 0.0 };
+            let r = rect(c.x - up, c.y - up, w, thumb);
+            let l = &mut self.scene.under;
+            l.round(rect(r.x + 18.0, r.y - 9.0, 34.0, 24.0), 6.0, EDGE, self.notes[i].color, INK);
+            if popped {
+                l.block(r, 10.0);
+            }
             self.mini(i, 0, r, false);
             let caption = self.caption(i);
-            let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
             let n = &self.notes[i];
             let l = &mut self.scene.mid;
             let t = &mut self.scene.text;
-            l.crop(r, 16.0, BASE, if picked { COBALT } else { LINE });
-            if picked {
-                l.round(r, 16.0, 2.5, alpha(COBALT, 0.06), COBALT);
-            }
+            l.crop(r, 10.0, BASE, INK, popped);
             let name = t.fit(Face::SemiBold, 16.0, &n.name, w - 30.0);
-            let end = l.text(t, Face::SemiBold, 16.0, c.x + 4.0, r.bottom() + 25.0, INK, &name);
+            let end = l.text(t, Face::SemiBold, 16.0, c.x + 2.0, c.y + thumb + 27.0, INK, &name);
             if n.starred {
-                icon(l, STAR, end + 14.0, r.bottom() + 20.0, 0.55, COBALT);
+                icon(l, STAR, end + 14.0, c.y + thumb + 20.0, 0.55, INK);
             }
-            l.text(t, Face::Regular, 14.0, c.x + 4.0, r.bottom() + 46.0, SOFT, &caption);
-            self.draw_tick(i, c.x + 12.0, c.y + 12.0);
+            l.text(t, Face::Regular, 14.0, c.x + 2.0, c.y + thumb + 48.0, SOFT, &caption);
+            self.draw_tick(i, r.x + 12.0, r.y + 12.0);
             self.hit(c, Hit::Card(i));
         }
     }
@@ -287,7 +311,7 @@ impl App {
         self.tall = area.y + shown.len() as f32 * H + 120.0;
         // One white sheet behind all of them.
         let sheet = rect(area.x + 20.0, area.y - self.scroll_y, area.w - 40.0, shown.len() as f32 * H + 16.0);
-        self.scene.under.round(sheet, 24.0, 0.0, PAPER, PAPER);
+        self.scene.under.round(sheet, 14.0, EDGE, PAPER, INK);
         for (k, &i) in shown.iter().enumerate() {
             let c = rect(sheet.x, sheet.y + 8.0 + k as f32 * H, sheet.w, H);
             if c.y > self.h || c.bottom() < 0.0 {
@@ -295,7 +319,7 @@ impl App {
             }
             let picked = self.picked.as_ref().is_some_and(|p| p.contains(&i));
             if picked {
-                self.scene.under.round(rect(c.x + 8.0, c.y + 2.0, c.w - 16.0, H - 4.0), 16.0, 0.0, TINT, TINT);
+                self.scene.under.chosen(rect(c.x + 8.0, c.y + 2.0, c.w - 16.0, H - 4.0), 12.0);
             }
             let r = rect(c.x + 20.0, c.y + 11.0, 54.0, 62.0);
             self.mini(i, 0, r, false);
@@ -304,16 +328,16 @@ impl App {
             let folder = self.shelf.folders.iter().find(|f| Some(f.id) == n.folder).map_or("", |f| &f.name);
             let l = &mut self.scene.mid;
             let t = &mut self.scene.text;
-            l.crop(r, 10.0, if picked { TINT } else { PAPER }, LINE);
+            l.crop(r, 6.0, if picked { LIME } else { PAPER }, INK, false);
             if k > 0 && !picked {
                 l.fill(rect(c.x + 94.0, c.y, c.w - 118.0, 1.0), LINE);
             }
             let name = t.fit(Face::SemiBold, 18.0, &n.name, c.w * 0.5);
             let end = l.text(t, Face::SemiBold, 18.0, c.x + 94.0, c.y + 38.0, INK, &name);
             if n.starred {
-                icon(l, STAR, end + 16.0, c.y + 32.0, 0.6, COBALT);
+                icon(l, STAR, end + 16.0, c.y + 32.0, 0.6, INK);
             }
-            l.text(t, Face::Regular, 15.0, c.x + 94.0, c.y + 62.0, SOFT, &caption);
+            l.text(t, Face::Regular, 15.0, c.x + 94.0, c.y + 62.0, if picked { INK } else { SOFT }, &caption);
             if self.picked.is_none() {
                 let fw = t.width(Face::Regular, 15.0, folder);
                 l.text(t, Face::Regular, 15.0, c.right() - 28.0 - fw, c.y + 48.0, SOFT, folder);
@@ -339,7 +363,9 @@ impl App {
         let at = |i: f32, j: f32, z: f32| [ox + (i - j) * u, oy + (i + j) * v - z];
         let much = |i: usize| -> f32 { self.notes[i].live_items().map(|s| s.points().len() as f32 + 60.0).sum::<f32>() };
         let most = shown.iter().map(|&i| much(i)).fold(1.0, f32::max);
-        let high: Vec<f32> = shown.iter().map(|&i| top * (0.14 + 0.86 * much(i) / most)).collect();
+        // They rise one after another.
+        let rise = |n: usize| (self.rise.now(self.now) * 1.6 - 0.6 * n as f32 / count as f32).clamp(0.0, 1.0);
+        let high: Vec<f32> = shown.iter().enumerate().map(|(n, &i)| top * rise(n) * (0.14 + 0.86 * much(i) / most)).collect();
 
         let l = &mut self.scene.mid;
         let mut order: Vec<usize> = (0..cols * rows).collect();
@@ -378,8 +404,8 @@ impl App {
             let w = t.width(Face::SemiBold, 15.0, &name) + 24.0;
             let b = rect(p[0] - w / 2.0, p[1] - 15.0, w, 30.0);
             let l = &mut self.scene.mid;
-            l.round(b, 15.0, 1.0, if picked { COBALT } else { PAPER }, if picked { COBALT } else { LINE });
-            l.text_mid(t, Face::SemiBold, 15.0, p[0], p[1] + 5.0, if picked { PAPER } else { INK }, &name);
+            l.round(b, 8.0, EDGE, if picked { LIME } else { PAPER }, INK);
+            l.text_mid(t, Face::SemiBold, 15.0, p[0], p[1] + 5.0, INK, &name);
             self.hit(b.grow(6.0), Hit::Card(n));
         }
     }

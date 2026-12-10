@@ -67,7 +67,7 @@ fn noise(p: vec2f) -> f32 {
 fn shade(v: Out) -> vec4f {
   var d = 0.0;
   var border = 0.0;
-  if (v.kind == 0u || v.kind == 6u) {
+  if (v.kind == 0u || v.kind >= 6u) {
     let h = v.a.zw * 0.5;
     let q = abs(v.p - v.a.xy - h) - (h - v.b.x);
     d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - v.b.x;
@@ -75,7 +75,13 @@ fn shade(v: Out) -> vec4f {
       let k = smoothstep(v.b.y, -v.b.y, d);
       return vec4f(v.fill.rgb, 1.0) * v.fill.a * k;
     }
-    border = v.b.y;
+    if (v.kind == 7u) {
+      // The corners: in the box, but outside its rounding.
+      let o = abs(v.p - v.a.xy - h) - h;
+      d = max(-d, max(o.x, o.y));
+    } else {
+      border = v.b.y;
+    }
   } else if (v.kind == 1u || v.kind == 5u) {
     let ab = v.a.zw - v.a.xy;
     let t = clamp(dot(v.p - v.a.xy, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);

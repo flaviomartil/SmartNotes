@@ -143,11 +143,11 @@ fn tools_leave_while_writing_and_come_back() {
     d.send(1, Kind::Pen, Phase::Down, 400.0, 300.0);
     d.wait(0.4);
     // The bar is gone, so nothing under the pen can be pressed by accident.
-    d.send(1, Kind::Pen, Phase::Move, 488.0, 32.0);
-    d.send(1, Kind::Pen, Phase::Up, 488.0, 32.0);
+    d.send(1, Kind::Pen, Phase::Move, 377.0, 32.0);
+    d.send(1, Kind::Pen, Phase::Up, 377.0, 32.0);
     assert_eq!(d.ink(), 1);
     d.wait(2.0);
-    d.tap(488.0, 32.0);
+    d.tap(377.0, 32.0);
     assert_eq!(d.app.tool, Tool::Eraser);
 }
 
@@ -585,4 +585,49 @@ fn one_question_at_a_time() {
     d.app.look_at(None);
     d.wait(1.0);
     assert!((d.app.scene.camera.zoom - page).abs() < 0.01);
+}
+
+#[test]
+fn a_colour_in_the_bar_goes_back_to_the_pen() {
+    let mut d = Desk::new();
+    d.app.tap(Hit::Tool(Tool::Eraser));
+    d.wait(0.1);
+    // The second of the colours, blue.
+    d.tap(653.0, 32.0);
+    assert_eq!(d.app.tool, Tool::Pen);
+    d.drag(Kind::Pen, [300.0, 300.0], [500.0, 400.0]);
+    let n = d.app.note().unwrap();
+    assert!(matches!(n.live_items().last().unwrap().body, Body::Ink { color, .. } if color == smartnotes::theme::COBALT));
+}
+
+#[test]
+fn the_bar_below_steps_through_questions() {
+    let mut d = Desk::demo();
+    let all: Vec<usize> = d.app.note().unwrap().alive().collect();
+    d.app.tap(Hit::Question(all[0]));
+    d.wait(1.0);
+    // Next, next again, then nowhere further to go.
+    for at in [1, 2, 2] {
+        d.tap(650.0, 702.0);
+        assert_eq!(d.app.focus, Some(all[at]));
+        // Its own writing is in full colour.
+        let f = d.app.note().unwrap().questions[all[at]].frame;
+        let mut ink = d.app.scene.ink.shapes.iter().filter(|s| f.has(s.a[0], s.a[1])).peekable();
+        assert!(ink.peek().is_some());
+        assert!(ink.all(|s| s.fill == smartnotes::theme::INK));
+    }
+    d.tap(482.0, 702.0);
+    assert_eq!(d.app.focus, Some(all[1]));
+    d.tap(718.0, 702.0);
+    assert_eq!(d.app.focus, None);
+}
+
+#[test]
+fn a_menu_opens_then_the_app_rests() {
+    let mut d = Desk::new();
+    d.app.tap(Hit::Menu(Menu::Pen));
+    d.app.frame(d.t + 0.02);
+    assert!(d.app.wake().is_some_and(|w| w <= d.t + 0.03));
+    d.wait(2.0);
+    assert_eq!(d.app.wake(), None);
 }

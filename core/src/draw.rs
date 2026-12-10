@@ -1,5 +1,5 @@
 //! What the GPU draws: one flat list of shapes, plus the glyph atlas.
-use crate::theme::{alpha, Rgba, LINE};
+use crate::theme::{alpha, Rgba, INK, LIME};
 use crate::model::Id;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,10 @@ pub enum Face {
     SemiBold,
 }
 
+/// How thick outlines are, and how far blocks peek out.
+pub const EDGE: f32 = 1.5;
+pub const POP: f32 = 7.0;
+
 /// A list of shapes sharing one coordinate system.
 #[derive(Default)]
 pub struct Layer {
@@ -100,14 +104,27 @@ impl Layer {
     }
     /// A raised surface.
     pub fn raised(&mut self, r: Rect, radius: f32, c: Rgba) {
-        self.shadow(rect(r.x, r.y + 5.0, r.w, r.h), radius, 22.0, [16, 22, 30, 46]);
-        self.round(r, radius, 1.0, c, LINE);
+        self.shadow(rect(r.x, r.y + 6.0, r.w, r.h), radius, 20.0, alpha(INK, 0.16));
+        self.round(r, radius, EDGE, c, INK);
     }
-    /// Cuts the corners off whatever is drawn in `r`, showing `behind`.
-    pub fn crop(&mut self, r: Rect, radius: f32, behind: Rgba, edge: Rgba) {
-        let g = radius * 0.5;
-        self.round(r.grow(g), radius + g, g, alpha(behind, 0.0), behind);
-        self.round(r, radius, 1.0, alpha(edge, 0.0), edge);
+    /// Marks something as chosen.
+    pub fn chosen(&mut self, r: Rect, radius: f32) {
+        self.round(r, radius, EDGE, LIME, INK);
+    }
+    /// A block behind `r`, peeking out below and to the right.
+    pub fn block(&mut self, r: Rect, radius: f32) {
+        self.chosen(rect(r.x + POP, r.y + POP, r.w, r.h), radius);
+    }
+    /// Rounds off whatever is drawn in `r` and outlines it. `behind` shows at
+    /// the corners, with a `block` there if `popped`.
+    pub fn crop(&mut self, r: Rect, radius: f32, behind: Rgba, edge: Rgba, popped: bool) {
+        let a = self.snapped(r);
+        self.push(7, a, [radius, 0.0, 0.0, 0.0], behind, behind);
+        if popped {
+            let k = radius * 0.3;
+            self.fill(rect(r.right() - k, r.bottom() - k, k, k), LIME);
+        }
+        self.round(r, radius, EDGE, alpha(edge, 0.0), edge);
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: Rgba) {
         self.push(1, [x0, y0, x1, y1], [w / 2.0, w / 2.0, 0.0, 0.0], c, c);

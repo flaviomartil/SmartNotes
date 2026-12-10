@@ -80,7 +80,7 @@ impl App {
         let [x0, y0] = cam.to_world(0.0, 0.0);
         let view = rect(x0, y0, self.w / cam.zoom, self.h / cam.zoom);
         s.under.fill(view, desk);
-        let edge = mix(paper, if s.night { rgb(0xffffff) } else { INK }, 0.1);
+        let edge = mix(paper, if s.night { rgb(0xffffff) } else { INK }, 0.3);
         for (i, p) in note.pages.iter().enumerate() {
             let r = page_rect(i);
             if !r.overlaps(&view) {
@@ -199,7 +199,7 @@ impl App {
                     ribbon(&mut s.live, &p, Nib::Ball, 0.0, seen(kit.color, paper));
                 }
             }
-            Some(Live::Frame { from, to }) => s.live.frame(App::framed(*from, *to), 2.0, alpha(COBALT, 0.06), COBALT),
+            Some(Live::Frame { from, to }) => s.live.frame(App::framed(*from, *to), 2.0, alpha(LIME, 0.35), seen(INK, paper)),
             Some(Live::Erase { at, .. }) => {
                 let r = RUB_SIZES[kit.rub_size as usize] / z.max(0.5) * if kit.rub { 1.0 } else { 0.6 };
                 s.over.round(rect(at[0] - r, at[1] - r, 2.0 * r, 2.0 * r), r, 1.5 / z, alpha(PAPER, 0.5), SOFT);
@@ -229,7 +229,6 @@ impl App {
         let number = n.number(q).to_string();
         let fade = self.fade(Some(q));
         let black = seen(INK, paper);
-        let soft = mix(paper, black, 0.24);
         let tone = |c: Rgba| mix(c, paper, fade);
         let moved = |i: usize| match self.hint {
             Some((hq, hl)) if hinted && hq == q && i > hl => gap.by,
@@ -240,14 +239,22 @@ impl App {
             let k = t.map_or(0.0, |t| ((t - from) / len).clamp(0.0, 1.0)) as f32;
             1.0 - (1.0 - k).powi(3)
         };
-        let close = ease(0.1, 0.6);
+        let (close, pop) = (ease(0.1, 0.6), ease(0.6, 0.4));
 
         let l = &mut self.scene.mid;
         let (x, y, r, b) = (f.x, f.y, f.right(), f.bottom());
         let side = 2.0;
-        l.fill(rect(x, y, f.w, side), tone(soft));
-        l.fill(rect(x, b - side, f.w, side), tone(soft));
-        l.fill(rect(r - side, y, side, f.h), tone(soft));
+        if pop > 0.0 {
+            // A block behind the frame, peeking out below and to the right.
+            let o = 12.0 * pop;
+            for s in [rect(r, y + o, o, f.h), rect(x + o, b, f.w, o)] {
+                l.fill(s, tone(LIME));
+            }
+            l.path(&[[r, y + o], [r + o, y + o], [r + o, b + o], [x + o, b + o], [x + o, b]], side, tone(black));
+        }
+        l.fill(rect(x, y, f.w, side), tone(black));
+        l.fill(rect(x, b - side, f.w, side), tone(black));
+        l.fill(rect(r - side, y, side, f.h), tone(black));
 
         // The left edge is the result: one stretch per line of work.
         let mut at = y;
@@ -257,7 +264,7 @@ impl App {
             let end = lines.get(i + 1).map_or(line.bottom + 16.0, |m| (line.bottom + m.top) / 2.0) + moved(i);
             let end = end.min(b);
             if top > at {
-                l.fill(rect(x, at, side, top - at), tone(soft));
+                l.fill(rect(x, at, side, top - at), tone(black));
             }
             let c = tone(state_color(line.state));
             if line.state == State::Wrong {
@@ -274,7 +281,7 @@ impl App {
             at = end;
         }
         if b > at {
-            l.fill(rect(x, at, side, b - at), tone(soft));
+            l.fill(rect(x, at, side, b - at), tone(black));
         }
 
         // Solved: the box closes in green.
@@ -295,10 +302,9 @@ impl App {
             leg(f.w, &mut |d| l.fill(rect(r - d, y, d, w), g));
         }
 
-        let tab = rect(x, y, 46.0, 36.0);
-        l.fill(rect(x + BAR, y + side, 41.0, 34.0), tone(mix(mix(paper, black, 0.07), OK, close)));
-        let ink = mix(mix(black, paper, 0.25), PAPER, close);
-        l.text_mid(&mut self.scene.text, Face::SemiBold, 18.0, x + 25.0, y + 25.0, tone(ink), &number);
+        let tab = rect(x, y, 54.0, 40.0);
+        l.fill(tab, tone(mix(black, OK, close)));
+        l.text_mid(&mut self.scene.text, Face::SemiBold, 20.0, x + 27.0, y + 27.0, if close > 0.5 { PAPER } else { paper }, &number);
 
         if chrome > 0.5 && !self.reading {
             let c: Camera = self.camera;
@@ -350,7 +356,7 @@ impl App {
             for q in n.alive().map(|q| n.questions[q].frame) {
                 let c = pt(q.x, q.y);
                 let d = pt(q.right(), q.bottom());
-                l.path(&[c, [d[0], c[1]], d, [c[0], d[1]], c], 1.0, mix(paper, seen(INK, paper), 0.3));
+                l.path(&[c, [d[0], c[1]], d, [c[0], d[1]], c], 1.0, seen(INK, paper));
                 l.path(&[c, [c[0], d[1]]], 2.0, OK);
             }
             let mut items: Vec<&Item> = n.live_items().filter(|s| s.bounds.bottom() > top && s.bounds.y < top + PAGE_H).collect();

@@ -351,6 +351,11 @@ pub struct App {
     pub(crate) drawn: Ease,
     /// How far the screen has come into view.
     enter: Ease,
+    /// How far an opening menu has dropped, and which one it is.
+    pub(crate) pop: Ease,
+    popped: Option<Menu>,
+    /// How far the library's blocks have risen.
+    pub(crate) rise: Ease,
     pub(crate) picked: Option<Vec<usize>>,
     pub(crate) menu: Option<Menu>,
     /// Where menus open: the last tap.
@@ -382,7 +387,7 @@ pub struct App {
     pub(crate) recording: Option<(Id, f64)>,
     pub(crate) playing: Option<usize>,
     pub(crate) minis: HashMap<(Id, usize), (u32, u32, Vec<Mark>)>,
-    pressed: Option<(i32, Hit, f32, f32)>,
+    pub(crate) pressed: Option<(i32, Hit, f32, f32)>,
     held: Option<(i32, f32, f32, f64)>,
     touches: Touches,
     fling: Option<([f32; 2], f64)>,
@@ -419,6 +424,9 @@ impl App {
             drawer: w >= ROOMY,
             drawn: Ease::at((w >= ROOMY) as u8 as f32),
             enter: Ease::at(1.0),
+            pop: Ease::at(1.0),
+            popped: None,
+            rise: Ease::at(1.0),
             picked: None,
             menu: None,
             menu_at: [0.0; 2],
@@ -640,6 +648,11 @@ impl App {
             self.fling = (v[0].hypot(v[1]) > 12.0).then_some((v, now));
         }
         self.dirty = false;
+        if self.menu != self.popped {
+            self.popped = self.menu;
+            self.pop = Ease::at(0.0);
+            self.pop.go(1.0, now, 0.14);
+        }
         self.lay_out();
         if std::mem::take(&mut self.scene.text.spilled) {
             self.lay_out();
@@ -654,6 +667,8 @@ impl App {
             || self.chrome.moving(t)
             || self.drawn.moving(t)
             || self.enter.moving(t)
+            || self.pop.moving(t)
+            || self.rise.moving(t)
             || self.focus_fade.moving(t)
             || self.hint_open.moving(t)
             || (self.hint.is_some() && self.hint_open.to == 0.0)
@@ -706,7 +721,8 @@ impl App {
     /// Shades whatever is under the finger.
     fn draw_press(&mut self) {
         let Some((_, h, x, y)) = self.pressed else { return };
-        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..)) {
+        // Notes in the grid pop out instead.
+        if matches!(h, Hit::Chrome | Hit::Dismiss | Hit::Line(..)) || matches!(h, Hit::Card(_)) && self.shelf.view == View::Grid {
             return;
         }
         if let Some((Area::Box(r), _)) = self.hits.iter().rev().find(|(a, _)| a.has(x, y)) {
@@ -894,6 +910,10 @@ impl App {
             Hit::Search => self.type_into(Field::Search, self.search.clone()),
             Hit::Look(v) => {
                 (self.shelf.view, self.scroll_y) = (v, 0.0);
+                if v == View::Blocks {
+                    self.rise = Ease::at(0.0);
+                    self.rise.go(1.0, self.now, 0.7);
+                }
                 self.shelf_changed();
             }
             Hit::SortBy(name) => {
@@ -993,9 +1013,13 @@ impl App {
             Hit::LassoBox(on) => kit.lasso_box = on,
             Hit::Shape(s) => kit.shape = s,
             Hit::Finger => kit.finger ^= true,
-            Hit::Color(c) if menu == Some(Menu::Recolor) => self.recolor(PALETTE[c as usize]),
+            Hit::Color(c) if menu == Some(Menu::Recolor) || self.selection.is_some() => self.recolor(PALETTE[c as usize]),
             Hit::Color(c) => {
                 kit.color = PALETTE[c as usize];
+                // Picking a colour means wanting to write with it.
+                if matches!(self.tool, Tool::Eraser | Tool::Lasso | Tool::Question) {
+                    self.tool = Tool::Pen;
+                }
                 self.style_words();
             }
             Hit::Words(s) => {
@@ -1622,11 +1646,12 @@ impl App {
             Some(k) if q.is_some() => {
                 let f = n.questions[k].frame;
                 let head = self.head();
-                let (w, h) = (self.w - 112.0, self.h - head - 96.0);
+                // The stepper sits below it.
+                let (w, h) = (self.w - 112.0, self.h - head - 132.0);
                 let zoom = (w / f.w).min(h / f.h).min(self.fit() * 2.2);
                 Camera {
                     x: (self.w - f.w * zoom) / 2.0 - f.x * zoom,
-                    y: head + (self.h - head - f.h * zoom) / 2.0 - f.y * zoom,
+                    y: head + (self.h - head - 76.0 - f.h * zoom) / 2.0 - f.y * zoom,
                     zoom,
                 }
             }
@@ -1641,6 +1666,7 @@ impl App {
         self.fling = None;
         self.faded = q.or(self.faded);
         self.focus_fade.go(q.is_some() as u8 as f32, self.now, 0.3);
+        self.ink_stale = true;
         self.dirty = true;
     }
 

@@ -19,7 +19,7 @@ public final class Main extends Activity {
     private static volatile Main top;
     private static boolean listening;
     /** BASE in theme.rs. */
-    private static final int BASE = 0xfff4f5f7;
+    private static final int BASE = 0xfff4f6f3;
 
     private Pad pad;
 
