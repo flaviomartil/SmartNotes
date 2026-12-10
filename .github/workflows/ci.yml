@@ -49,3 +49,43 @@ jobs:
           test -s "$RUNNER_TEMP/smartnotes-out/library.png"
           test -s "$RUNNER_TEMP/smartnotes-out/equations.png"
           ls -lh "$RUNNER_TEMP/smartnotes-out"
+
+  android:
+    name: Android build
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+
+      # Hosted runners already carry the SDK, NDK, JDK and packaging tools.
+      # Print them so a failure can be attributed to Rust, Java, SDK or packaging.
+      - name: Show toolchain
+        run: |
+          java -version
+          javac -version
+          cargo --version
+          rustc -vV
+          test -n "$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls -d "$ANDROID_HOME"/build-tools/* "$ANDROID_HOME"/platforms/* "$ANDROID_HOME"/ndk/*
+
+      - name: Build APK
+        run: ./android/build.sh
+
+      - name: Verify APK
+        run: |
+          apk=android/build/SmartNotes.apk
+          test -s "$apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          unzip -t "$apk" > /dev/null
+          ls -lh "$apk"
