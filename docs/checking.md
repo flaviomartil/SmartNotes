@@ -1,0 +1,101 @@
+# Checking contract
+
+This is the agreement between reading, checking, hints, and the screen. It says
+what may be marked and who may decide. Algorithms and course coverage are
+deliberately out of scope.
+
+## One authority
+
+Only the exact checker may turn a math line green or red. A reader only
+transcribes handwriting; a parser only parses typed text; a hint only explains
+a verdict the checker already made. None of them may promote a guess into a
+verdict. The screen renders the checker's state and never invents one.
+
+## States
+
+| State | What it means | How it looks |
+| --- | --- | --- |
+| Not checked | No reading or proof has been attempted for this line. | Grey |
+| Reading | A transcript is being produced. There is no verdict yet. | Grey |
+| Proven right | The checker proved the line follows from its context. | Green |
+| Proven wrong | The checker proved the line does not follow and can give an exact counterexample. | Red |
+| Unsure | The reading, parse, or proof is incomplete or low confidence. | Grey |
+| Unsupported | The line is outside the math this checker handles. | Grey |
+
+Grey is the default. A wrong-looking line is not red until it is proven wrong.
+A right-looking line is not green until it is proven right.
+
+## Trust before colour
+
+A line may be green only when both the reading and the proof are trustworthy:
+the reader is confident enough for this input and the checker proves the
+relation. A line may be red only when the checker proves a difference and
+returns an exact counterexample. If either side is missing, the line stays
+grey.
+
+Unsupported input includes anything the checker cannot represent exactly:
+multiple variables, non-integer powers, division by zero, malformed input, or
+math outside the current slice. It stays grey. The app does not substitute a
+floating-point approximation, a model guess, or a cloud service for a proof.
+No floating-point value is ever evidence.
+
+## Context and corrections
+
+The first line of a derivation is a premise, not correct work. It supplies
+context; it does not earn a green mark by itself.
+
+Each following line is checked against the latest proven line. When a line is
+proven wrong, later lines are compared with that last proven line, not with the
+wrong line. A corrected line can recover and become green against the last
+proven line. Continued work that still follows the earlier mistake is
+*carried*: it is marked as dependent on the root error, not as a new root
+error. An unsure, unsupported, or unreadable line breaks that chain and turns
+nothing green.
+
+## Counterexamples
+
+A red mark must come with exact evidence: a value of the variable that
+satisfies one line but not the other, written as an exact rational. "It looks
+different" is not evidence. If no exact counterexample is available, the line
+is grey.
+
+For example, `2x+6=14` and `2x+3=14` differ at `x=4`: it satisfies the first
+and not the second. `x²=9` and `x=3` differ at `x=-3`: it satisfies the first
+and not the second because the solution `-3` was lost.
+
+## Evidence and versioning
+
+Every verdict is tied to the exact input it was computed from, the reader and
+checker versions, and the ordered context used to prove it. If any of those
+change, the old verdict is stale and the line returns to grey until it is
+checked again. A cache may reuse a result only when all of that identity
+matches.
+
+Verdicts are not notes. They are recomputed or safely cached. Losing a cache
+must never change a note, and a stale green or red mark must never survive a
+change to its input or context.
+
+## What a reader may return
+
+A reader returns a transcript, a confidence or uncertainty detail, and any
+spans it could not read. It does not return right or wrong. A low-confidence
+transcript is not proof and never becomes a verdict.
+
+## Examples
+
+| Lines | Expected |
+| --- | --- |
+| `2x+6=14`, then `2x=8`, then `x=4` | Green, green |
+| `2(x+3)=14`, then `2x+3=14` | Red, with `x=4` as the counterexample |
+| `x²=9`, then `x=3` | Red, with `x=-3` as the lost solution |
+| `2x+6=14`, then `sin(x)=0` | Grey: unsupported |
+| A low-confidence reading of a correct line | Grey |
+| The first line of a derivation | Grey context, not green |
+
+## Non-goals
+
+This contract does not add cloud checking, accounts, sending note data away, a
+second device, converting stored ink into text, adaptive dashboards, graph
+checking, or broad course coverage. Printed worksheet prompts are not context
+until their reading is independently proven; a guessed prompt must never
+affect a verdict.
