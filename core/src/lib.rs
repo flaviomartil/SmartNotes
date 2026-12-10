@@ -14,6 +14,7 @@ pub mod hand;
 mod icons;
 mod library;
 mod lock;
+pub mod math;
 mod menus;
 pub mod model;
 mod paper;

@@ -1,5 +1,6 @@
 //! Lays out a text box: lists, sides, and sums.
 use crate::draw::{Face, Rect, Text};
+use crate::math::Rational;
 use crate::model::{List, Look, Side};
 
 /// Line height, in letter sizes.
@@ -78,57 +79,21 @@ pub fn check_at(t: &Text, text: &str, size: f32, look: &Look, b: &Rect, x: f32, 
 
 // ---- sums ----
 
-/// An exact fraction.
-#[derive(Clone, Copy)]
-struct Num(i128, i128);
-
-impl Num {
-    fn new(n: i128, d: i128) -> Option<Num> {
-        let (mut a, mut b) = (n.checked_abs()?, d.checked_abs()?);
-        if b == 0 {
-            return None;
+/// Decimals when they come out even, otherwise the fraction.
+fn show(v: Rational) -> String {
+    let (n, d) = (v.numer(), v.denom());
+    let mut scale = 1i128;
+    for places in 0..=6usize {
+        if scale % d == 0 {
+            let Some(v) = n.checked_mul(scale / d) else { break };
+            let s = format!("{:0>w$}", v.unsigned_abs(), w = places + 1);
+            let (a, b) = s.split_at(s.len() - places);
+            let dot = if places > 0 { "." } else { "" };
+            return format!("{}{a}{dot}{b}", if v < 0 { "−" } else { "" });
         }
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        let g = a.max(1) * d.signum();
-        Some(Num(n / g, d / g))
+        scale *= 10;
     }
-    fn plus(self, o: Num) -> Option<Num> {
-        Num::new(self.0.checked_mul(o.1)?.checked_add(o.0.checked_mul(self.1)?)?, self.1.checked_mul(o.1)?)
-    }
-    fn times(self, o: Num) -> Option<Num> {
-        Num::new(self.0.checked_mul(o.0)?, self.1.checked_mul(o.1)?)
-    }
-    fn over(self, o: Num) -> Option<Num> {
-        Num::new(self.0.checked_mul(o.1)?, self.1.checked_mul(o.0)?)
-    }
-    fn power(self, by: Num) -> Option<Num> {
-        if by.1 != 1 || by.0.abs() > 64 {
-            return None;
-        }
-        let mut v = Num(1, 1);
-        for _ in 0..by.0.abs() {
-            v = v.times(self)?;
-        }
-        if by.0 < 0 { Num(1, 1).over(v) } else { Some(v) }
-    }
-    fn show(self) -> String {
-        let Num(n, d) = self;
-        // Decimals when they come out even, otherwise the fraction.
-        let mut scale = 1i128;
-        for places in 0..=6usize {
-            if scale % d == 0 {
-                let Some(v) = n.checked_mul(scale / d) else { break };
-                let s = format!("{:0>w$}", v.unsigned_abs(), w = places + 1);
-                let (a, b) = s.split_at(s.len() - places);
-                let dot = if places > 0 { "." } else { "" };
-                return format!("{}{a}{dot}{b}", if v < 0 { "−" } else { "" });
-            }
-            scale *= 10;
-        }
-        format!("{}{}/{d}", if n < 0 { "−" } else { "" }, n.unsigned_abs())
-    }
+    format!("{}{}/{d}", if n < 0 { "−" } else { "" }, n.unsigned_abs())
 }
 
 struct Sum {
@@ -146,7 +111,7 @@ impl Sum {
         self.at += 1;
         Some(c)
     }
-    fn add(&mut self) -> Option<Num> {
+    fn add(&mut self) -> Option<Rational> {
         self.deep += 1;
         if self.deep > 40 {
             return None;
@@ -154,12 +119,12 @@ impl Sum {
         let mut v = self.multiply()?;
         while let Some(c) = self.eat("+-−–") {
             let o = self.multiply()?;
-            v = v.plus(if c == '+' { o } else { Num(-o.0, o.1) })?;
+            v = v.plus(if c == '+' { o } else { o.negated()? })?;
         }
         self.deep -= 1;
         Some(v)
     }
-    fn multiply(&mut self) -> Option<Num> {
+    fn multiply(&mut self) -> Option<Rational> {
         let mut v = self.sign()?;
         while let Some(c) = self.eat("*×·/÷") {
             let o = self.sign()?;
@@ -167,22 +132,25 @@ impl Sum {
         }
         Some(v)
     }
-    fn sign(&mut self) -> Option<Num> {
+    fn sign(&mut self) -> Option<Rational> {
         if self.eat("-−–").is_some() {
             let v = self.sign()?;
-            return Some(Num(-v.0, v.1));
+            return v.negated();
         }
         let v = self.one()?;
         if self.eat("^").is_some() {
             let by = self.sign()?;
-            return v.power(by);
+            if by.denom() != 1 || by.numer().unsigned_abs() > 64 {
+                return None;
+            }
+            return v.pow(i32::try_from(by.numer()).ok()?);
         }
         if let Some(c) = self.eat("²³") {
-            return v.power(Num(if c == '²' { 2 } else { 3 }, 1));
+            return v.pow(if c == '²' { 2 } else { 3 });
         }
         Some(v)
     }
-    fn one(&mut self) -> Option<Num> {
+    fn one(&mut self) -> Option<Rational> {
         if self.eat("(").is_some() {
             let v = self.add()?;
             self.eat(")")?;
@@ -203,7 +171,7 @@ impl Sum {
             }
             self.at += 1;
         }
-        if seen { Num::new(n, d) } else { None }
+        if seen { Rational::new(n, d) } else { None }
     }
 }
 
@@ -217,5 +185,19 @@ pub fn answer(s: &str) -> Option<String> {
     }
     let mut p = Sum { s, at: 0, deep: 0 };
     let v = p.add()?;
-    (p.at == p.s.len()).then(|| v.show())
+    (p.at == p.s.len()).then(|| show(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answer;
+
+    #[test]
+    fn sums_stay_exact() {
+        assert_eq!(answer("12 × 4 =").as_deref(), Some("48"));
+        assert_eq!(answer("1 ÷ 3 + 1 ÷ 6 =").as_deref(), Some("0.5"));
+        assert_eq!(answer("2^10 =").as_deref(), Some("1024"));
+        assert_eq!(answer("2^-3 =").as_deref(), Some("0.125"));
+        assert_eq!(answer("1 ÷ 0 ="), None);
+    }
 }
