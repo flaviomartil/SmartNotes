@@ -149,7 +149,9 @@ impl Formula {
                 let (p, q) = (v.put(x0, y0), v.put(x1, y1));
                 // Steep is fine. Leaping from one end to the other isn't.
                 let mid = self.at((x0 + x1) / 2.0);
-                let leaps = (p[1] - q[1]).abs() > b.h * 0.5 && !((mid - (y0 + y1) / 2.0).abs() < 0.3 * (y1 - y0).abs());
+                let gap = (mid - (y0 + y1) / 2.0).abs();
+                let spread = 0.3 * (y1 - y0).abs();
+                let leaps = (p[1] - q[1]).abs() > b.h * 0.5 && gap.partial_cmp(&spread) != Some(std::cmp::Ordering::Less);
                 if !leaps {
                     seg = clip(p, q, b.y, b.bottom());
                 }
